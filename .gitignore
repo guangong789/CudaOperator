@@ -9,6 +9,7 @@ cmake_install.cmake
 Makefile
 *.dir/
 
+*.ncu-rep
 *.nsys-rep
 *.nsight
 
@@ -37,7 +38,6 @@ __pycache__/
 *.pyc
 .venv/
 *.egg-info/
-target/
 
 .vscode/
 .idea/

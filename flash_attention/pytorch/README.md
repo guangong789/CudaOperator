@@ -35,7 +35,7 @@ pytorch/
 └── benchmark.py                     # CUDA Event benchmark
 ```
 
-CUDA 源码不在该目录复制一份，`setup.py` 直接编译上一级的 `flash_attention_v0.cu`。独立 CUDA 程序、PyTorch Extension 和 Rust Interface 因此调用同一个 kernel 实现。
+CUDA 源码不在该目录复制一份，`setup.py` 直接编译上一级的 `flash_attention_v0.cu`。独立 CUDA 程序与 PyTorch Extension 因此调用同一个 kernel 实现。
 
 ## 调用链
 

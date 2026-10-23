@@ -2,12 +2,12 @@
 
 本项目使用 CUDA C++ 实现 Reduce、SGEMM、Softmax 和 Flash Attention 算子，并记录各版本的并行划分、访存方式和性能变化。算子通过 CPU、CUB、cuBLAS 或 PyTorch reference 进行正确性验证，使用 CUDA Event 进行性能测试，并使用 Nsight Compute 分析内存吞吐、warp stall、occupancy 和指令调度。
 
-项目同时提供 PyTorch C++/CUDA Extension、C ABI 和 Rust 接口，用于验证 CUDA kernel 在独立程序及上层语言中的调用方式。
+项目同时提供 PyTorch C++/CUDA Extension，用于验证 CUDA kernel 在独立程序及上层语言中的调用方式。
 
 ## 技术范围
 
-- 开发语言：C++23、CUDA C++20、Python、Rust
-- 构建工具：CMake、PyTorch C++ Extension、Cargo
+- 开发语言：C++23、CUDA C++20、Python
+- 构建工具：CMake、PyTorch C++ Extension
 - 优化方法：线程与数据分块、合并访存、`float4` 向量化、shared memory、register tiling、warp shuffle、double buffering 和 online softmax
 - 性能分析：CUDA Event、Nsight Compute、Roofline、memory workload、scheduler 和 occupancy
 - 对照实现：CPU、CUB、cuBLAS、PyTorch 显式 Attention 和 PyTorch SDPA
@@ -76,26 +76,10 @@ output = flash_attention(q, k, v, causal=True)
 
 扩展包含正确性测试以及与 PyTorch SDPA 的 benchmark，构建与使用方式见 [PyTorch Extension README](flash_attention/pytorch/README.md)。
 
-## Rust Interface
-
-`flash_attention/rust/` 通过 C ABI 调用同一个 Flash Attention kernel。Rust 层提供 `Tensor`、`CudaStream`、参数检查、CUDA 错误处理和显存生命周期管理：
-
-```rust
-use cuda_operator::{Tensor, flash_attention};
-
-let q = Tensor::from_slice(&q_host, [1, 8, 257, 64])?;
-let k = Tensor::from_slice(&k_host, [1, 8, 257, 64])?;
-let v = Tensor::from_slice(&v_host, [1, 8, 257, 64])?;
-let output = flash_attention(&q, &k, &v, true)?;
-```
-
-构建、测试和非默认 CUDA stream 接口见 [Rust Interface README](flash_attention/rust/README.md)。
-
 ## 验证
 
 - 所有 CMake target 均通过 Release 构建。
 - PyTorch Extension 的 9 项测试通过。
-- Rust 接口的 4 项测试通过。
 - Flash Attention 测试覆盖 causal、non-causal、规则与不规则 sequence length、非默认 CUDA stream 和非法输入。
 - Flash Attention 分别与 CPU reference、PyTorch 显式实现和 PyTorch SDPA 进行结果对比。
 
