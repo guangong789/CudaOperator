@@ -14,9 +14,19 @@
 // constexpr int K{1026};
 // constexpr int N{1027};
 
+#if defined(SGEMM_V5_TEST_M) || defined(SGEMM_V5_TEST_K) || defined(SGEMM_V5_TEST_N)
+#if !defined(SGEMM_V5_TEST_M) || !defined(SGEMM_V5_TEST_K) || !defined(SGEMM_V5_TEST_N)
+#error "SGEMM v5 correctness targets must define all three dimensions"
+#endif
+constexpr int M{SGEMM_V5_TEST_M};
+constexpr int K{SGEMM_V5_TEST_K};
+constexpr int N{SGEMM_V5_TEST_N};
+static_assert(M > 0 && K > 0 && N > 0);
+#else
 constexpr int M{4096};
 constexpr int K{4096};
 constexpr int N{4096};
+#endif
 
 constexpr int K_PAD = ((K + 7) / 8) * 8;
 constexpr int N_PAD = ((N + 7) / 8) * 8;

@@ -47,6 +47,11 @@ target_include_directories(
     bm_softmax
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/include
+)
+
+target_compile_definitions(bm_softmax PRIVATE
+    SOFTMAX_BENCHMARK_BUILD_CONFIG="$<CONFIG>"
 )
 
 target_compile_options(

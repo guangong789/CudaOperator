@@ -46,6 +46,11 @@ add_executable(bm_sgemm
 target_include_directories(bm_sgemm
     PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}
+    ${PROJECT_SOURCE_DIR}/include
+)
+
+target_compile_definitions(bm_sgemm PRIVATE
+    SGEMM_BENCHMARK_BUILD_CONFIG="$<CONFIG>"
 )
 
 target_link_libraries(bm_sgemm
@@ -57,4 +62,14 @@ target_compile_options(bm_sgemm
     PRIVATE
     $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CUDA>>:-g -G>
     $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-lineinfo>
+)
+
+# Independent Ampere learning example; v5 is linked only for its local comparison.
+add_executable(sgemm_ampere sgemm_ampere.cu run_sgemm_ampere.cu sgemm_v5.cu)
+target_include_directories(sgemm_ampere PRIVATE ${CMAKE_CURRENT_SOURCE_DIR} ${PROJECT_SOURCE_DIR}/include)
+target_link_libraries(sgemm_ampere PRIVATE cublas)
+target_compile_definitions(sgemm_ampere PRIVATE SGEMM_AMPERE_BUILD_CONFIG="$<CONFIG>")
+target_compile_options(sgemm_ampere PRIVATE
+    $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CUDA>>:-g -G>
+    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-lineinfo -Xptxas=-v>
 )

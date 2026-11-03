@@ -45,6 +45,13 @@ cmake --build build --parallel
 
 实现与分析见 [READ_SGEMM](sgemm/READ_SGEMM.md)。
 
+## PTX/SASS 与 Ampere 架构学习
+
+`sgemm_ampere` 包含基于 `cp.async` 的 FP32 SGEMM 单缓冲与双缓冲版本。学习笔记结合源码、PTX/SASS、正确性验证和性能对照，记录 Ampere 异步 Global-to-Shared 搬运及 Shared Memory 同步的实现。
+
+- [PTX/SASS 学习记录](notes/NOTES_PTX.md)
+- [Ampere：cp.async 与 Double Buffer](notes/NOTES_AMPERE.md)
+
 ## Softmax
 
 ![alt text](assets/image-2.png)  

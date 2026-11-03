@@ -3,14 +3,9 @@
 #include <cstdlib>
 #include <iostream>
 #include <cuda_runtime.h>
+#include "cuda_check.cuh"
 
-#define CUDA_CHECK(call) { \
-    cudaError_t err = call; \
-    if (err != cudaSuccess) { \
-        fprintf(stderr, "CUDA error: %s at %s:%d\n", cudaGetErrorString(err), __FILE__, __LINE__); \
-        exit(1); \
-    } \
-}
+namespace cuda_helper {
 
 inline int _getSPcores(const cudaDeviceProp& prop) {
     int mp = prop.multiProcessorCount;
@@ -26,7 +21,7 @@ inline int _getSPcores(const cudaDeviceProp& prop) {
     }
 }
 
-void setGPU() {
+inline void setGPU() {
     int count = 0;
     CUDA_CHECK(cudaGetDeviceCount(&count));
     if (count == 0) {
@@ -74,3 +69,5 @@ void setGPU() {
     printf("Max Threads / SM      : %d\n", prop.maxThreadsPerMultiProcessor);
     printf("=========================================================\n");
 }
+
+}  // namespace cuda_helper
