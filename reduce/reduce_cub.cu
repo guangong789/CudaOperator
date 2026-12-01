@@ -84,9 +84,12 @@ void launch_reduce_cub(
         d_input,
         d_output);
 
+#ifndef REDUCE_BENCHMARK
     cudaDeviceSynchronize();
+#endif
 }
 
+#ifndef REDUCE_BENCHMARK
 int main() {
     constexpr int thread_num     = N_PADDED / NUM_PER_THREAD;
     constexpr int block_num      = thread_num / THREAD_PER_BLOCK;
@@ -114,3 +117,4 @@ int main() {
 
     return 0;
 }
+#endif

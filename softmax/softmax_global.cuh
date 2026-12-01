@@ -116,6 +116,25 @@ __device__ __forceinline__ Pair merge(Pair a, Pair b) {
     return out;
 }
 
+/*
+x0, x1, x2
+
+m0: x0
+s0: exp(x0 - m0)
+
+m1: max(m0, x1)
+s1: exp(x0 - m1) + exp(x1 - m1)
+    = exp(x0 - m0 + m0 - m1) + exp(x1 - m1)
+    = s0 * exp(m0 - m1) + exp(x1 - m1)
+
+m2: max(m1, x2)
+s2: exp(x0 - m1 + m1 - m2) + exp(x1 - m1 + m1 - m2) + exp(x2 - m2)
+    = (exp(x0 - m1) + exp(x1 - m1)) * exp(m1 - m2) + exp(x2 - m2)
+    = s1 * exp(m1 - m2) + exp(x2 - m2)
+
+S(n) = S(n-1) * exp(MAX(n-1) - MAX(n)) + exp(n - MAX(n))
+*/
+
 __device__ __forceinline__ Pair warpReduceOnline(float m, float s){
     for (int stride = 16; stride > 0; stride >>= 1) {
         float m_peer = __shfl_down_sync(0xffffffff, m, stride);

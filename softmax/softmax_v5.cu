@@ -26,10 +26,11 @@ __global__ void softmax_v5(float* input, float* output) {
         Pair p = merge(p01, p23);
         state = merge(state, p);
     }
-    // block online
+    // warp-row online
     thread_max = state.m;
     thread_sum = state.s;
     Pair out = warpReduceOnline(thread_max, thread_sum);
+    // boardcast
     float row_max = __shfl_sync(0xffffffff, out.m, 0);
     float row_sum = __shfl_sync(0xffffffff, out.s, 0);
     // normalize

@@ -59,9 +59,12 @@ void launch_reduce_v7(float* d_input, float* d_output, int tpb) {
     dim3 block(tpb);
 
     reduce<num_per_block, NUM_PER_THREAD><<<grid, block>>>(d_input, d_output);
+#ifndef REDUCE_BENCHMARK
     cudaDeviceSynchronize();
+#endif
 }
 
+#ifndef REDUCE_BENCHMARK
 int main() {
     float* input = (float*)calloc(N_PADDED, sizeof(float));
     float* d_input;
@@ -91,3 +94,4 @@ int main() {
 
     return 0;
 }
+#endif

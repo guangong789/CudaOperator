@@ -43,3 +43,4 @@ void launch_reduce_v4(float* d_input, float* d_output, int tpb);
 void launch_reduce_v5(float* d_input, float* d_output, int tpb);
 void launch_reduce_v6(float* d_input, float* d_output, int tpb);
 void launch_reduce_v7(float* d_input, float* d_output, int tpb);
+void launch_reduce_cub(float* d_input, float* d_output, int tpb);

@@ -24,8 +24,15 @@ O_new = alpha * O_old + beta * O_tile
 
 因此整个过程中不会生成或写回 `[sequence, sequence]` 的 attention score 矩阵，也不需要额外的 global-memory workspace；Q/K/V/O 的 global storage 为 O(ND)，而不是 O(N^2)。
 
-`flash_attention_v0` 会分别对拍 non-causal 和 causal CPU reference；`bm_flash_attention` 默认测试 `B=4, H=8, N=1024, D=64`。
+## 独立构建与验证
 
-## PyTorch Extension
+从仓库根目录构建并运行 CUDA 验证程序和 benchmark。
 
-`pytorch/` 将同一个 CUDA kernel 注册为 `torch.ops.cuda_operator.flash_attention`，并提供 Python 包装、正确性测试和与 PyTorch SDPA 的 benchmark。构建与使用方式见 [pytorch/README.md](pytorch/README.md)。
+```bash
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
+cmake --build build --target flash_attention_v0 bm_flash_attention --parallel
+./build/flash_attention_v0
+./build/bm_flash_attention
+```
+
+`flash_attention_v0` 使用 `B=1, H=2, N=256, D=64`，分别将 non-causal 和 causal 的 CUDA 输出与 CPU reference 比较。`bm_flash_attention` 使用 `B=4, H=8, N=1024, D=64`，通过 CUDA Event 测量两种模式的执行时间。
