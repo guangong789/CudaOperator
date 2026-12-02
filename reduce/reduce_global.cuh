@@ -8,7 +8,12 @@
 
 #define FETCH_FLOAT4(pointer) (reinterpret_cast<const float4*>(pointer)[0])
 
+#ifdef REDUCE_TEST_N
+constexpr int N = REDUCE_TEST_N;
+static_assert(N > 0);
+#else
 constexpr int N = 67108864;
+#endif
 constexpr int THREAD_PER_BLOCK = 256;
 constexpr int NUM_PER_THREAD = 8;
 

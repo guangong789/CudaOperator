@@ -6,12 +6,10 @@
 #include <cstdlib>
 #include <cuda_runtime.h>
 #include <float.h>
+#include <limits>
 #include <vector>
 
 #include <flash_attention_api.cuh>
-
-#define FETCH_FLOAT4(pointer) (reinterpret_cast<float4*>(&(pointer))[0])
-#define FETCH_FLOAT4_CONST(pointer) (reinterpret_cast<const float4*>(&(pointer))[0])
 
 constexpr int FA_BATCH_SIZE{1};
 constexpr int FA_HEAD_NUM{2};
@@ -23,6 +21,31 @@ inline void random_tensor(float* tensor, size_t size) {
         tensor[i] = 2.0f * static_cast<float>(drand48()) - 1.0f;
     }
 }
+
+/*
+x0, x1, x2
+v0, v1
+
+m0: x0
+s0: exp(x0 - m0)
+o0: (exp(x0 - m0) / s0) * v0
+
+m1: max(m0, x1)
+s1: exp(x0 - m1) + exp(x1 - m1)
+    = exp(x0 - m0 + m0 - m1) + exp(x1 - m1)
+    = s0 * exp(m0 - m1) + exp(x1 - m1)
+o1: (exp(x0 - m1) / s1) * v0 + (exp(x1 - m1) / s1) * v1
+    = ((s0 * exp(x0 - m0) * exp(m0 - m1)) / (s0 * s1)) * v0 + (exp(x1 - m1) / s1) * v1
+    = ((s0 * exp(m0 - m1)) / s1) * o0 + (exp(x1 - m1) / s1) * v1
+
+m2: max(m1, x2)
+s2: exp(x0 - m1 + m1 - m2) + exp(x1 - m1 + m1 - m2) + exp(x2 - m2)
+    = (exp(x0 - m1) + exp(x1 - m1)) * exp(m1 - m2) + exp(x2 - m2)
+    = s1 * exp(m1 - m2) + exp(x2 - m2)
+
+S(n) = S(n-1) * exp(MAX(n-1) - MAX(n)) + exp(n - MAX(n))
+O(n) = ((S(n-1) * exp(MAX(n-1) - MAX(n))) / S(n)) * O(n-1) + ((exp(n - MAX(n))) / S(n)) * V(n)
+*/
 
 inline void flash_attention_cpu(
     const float* q,
@@ -85,38 +108,49 @@ inline bool flash_attention_cmp(
     float atol = 2e-4f,
     float rtol = 2e-3f
 ) {
-    bool pass = true;
     float max_abs_err = 0.0f;
     float max_rel_err = 0.0f;
     size_t worst_idx = 0;
-    int mismatch_cnt = 0;
+    size_t bad_count = 0;
+    size_t nonfinite_count = 0;
 
     for (size_t i = 0; i < size; ++i) {
-        float abs_err = fabsf(gpu[i] - ref[i]);
-        float rel_err = abs_err / (fabsf(ref[i]) + 1e-12f);
-        float tol = atol + rtol * fabsf(ref[i]);
+        if (!std::isfinite(gpu[i]) || !std::isfinite(ref[i])) {
+            ++nonfinite_count;
+            ++bad_count;
+            if (bad_count <= 10) {
+                printf("NONFINITE [%zu] gpu=%e ref=%e\n", i, gpu[i], ref[i]);
+            }
+            continue;
+        }
+
+        const float abs_err = fabsf(gpu[i] - ref[i]);
+        const float rel_err = abs_err / (fabsf(ref[i]) + 1e-12f);
+        const float tol = atol + rtol * fabsf(ref[i]);
 
         if (abs_err > max_abs_err) {
             max_abs_err = abs_err;
-            max_rel_err = rel_err;
             worst_idx = i;
         }
+        max_rel_err = std::max(max_rel_err, rel_err);
 
         if (abs_err > tol) {
-            mismatch_cnt++;
-            if (mismatch_cnt <= 10) {
+            ++bad_count;
+            if (bad_count <= 10) {
                 printf("[%zu] gpu=%e ref=%e abs=%e rel=%e\n",
                     i, gpu[i], ref[i], abs_err, rel_err);
             }
-            pass = false;
         }
     }
 
-    printf("PASS            : %s\n", pass ? "TRUE" : "FALSE");
-    printf("MISMATCH COUNT  : %d\n", mismatch_cnt);
-    printf("MAX ABS ERROR   : %e\n", max_abs_err);
-    printf("MAX REL ERROR   : %e\n", max_rel_err);
-    printf("WORST INDEX     : %zu\n", worst_idx);
+    printf("RESULT %s\n", bad_count == 0 ? "PASS" : "FAIL");
+    printf("MAX_ABS %.8e\n", nonfinite_count ? std::numeric_limits<float>::infinity() : max_abs_err);
+    printf("MAX_REL %.8e\n", nonfinite_count ? std::numeric_limits<float>::infinity() : max_rel_err);
+    printf("BAD_COUNT %zu\n", bad_count);
+    printf("NONFINITE_COUNT %zu\n", nonfinite_count);
+    if (bad_count > nonfinite_count) {
+        printf("WORST_INDEX %zu\n", worst_idx);
+    }
 
-    return pass;
+    return bad_count == 0;
 }

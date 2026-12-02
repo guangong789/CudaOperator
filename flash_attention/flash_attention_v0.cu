@@ -1,282 +1,250 @@
+#include <stdexcept>
+
 #include <flash_attention_global.cuh>
 
-// FP32 FLASH ATTENTION FORWARD
+#ifdef FLASH_ATTENTION_STANDALONE
+#include <exception>
+#include <memory>
+
+#include <cudaHelper/cuda_check.cuh>
+#endif
 
 constexpr int WARP_SIZE{32};
 
-template<int HEAD_DIM, int BLOCK_Q, int BLOCK_K, int WARPS_PER_BLOCK>
+template <int BLOCK_Q, int BLOCK_K>
 __global__ void flash_attention_v0(
-    const float* q,
-    const float* k,
-    const float* v,
-    float* output,
-    int seq_len,
-    bool causal
+    const float* q, const float* k, const float* v,
+    float* output, float* row_max, float* row_sum,
+    int seq_len, int head_dim, bool causal
 ) {
-    constexpr int ROWS_PER_WARP = BLOCK_Q / WARPS_PER_BLOCK;
-    constexpr int VALUES_PER_THREAD = HEAD_DIM / WARP_SIZE;
-    static_assert(BLOCK_K == WARP_SIZE);
-    static_assert(BLOCK_Q % WARPS_PER_BLOCK == 0);
-    static_assert(HEAD_DIM % WARP_SIZE == 0);
+    const int tid = static_cast<int>(threadIdx.x);
+    const int threads = static_cast<int>(blockDim.x);
+    const size_t head_row_offset = static_cast<size_t>(blockIdx.x) * seq_len;
+    const size_t head_offset = head_row_offset * head_dim;
 
-    const int tid = threadIdx.x;
-    const int warp_id = tid / WARP_SIZE;
-    const int lane_id = tid % WARP_SIZE;
-    const int bh = blockIdx.y;
-    const int block_row = blockIdx.x * BLOCK_Q;
-    const int warp_row = block_row + warp_id * ROWS_PER_WARP;
-    const float scale = rsqrtf(static_cast<float>(HEAD_DIM));
+    extern __shared__ float shared[];
+    float *shared_k = shared;
+    float *shared_v = shared_k + BLOCK_K * head_dim;
+    float* shared_q = shared_v + BLOCK_K * head_dim;
+    const float scale = rsqrtf(static_cast<float>(head_dim));
 
-    __shared__ float shared_q[BLOCK_Q][HEAD_DIM];
-    __shared__ float shared_k[HEAD_DIM][BLOCK_K + 1];
-    __shared__ float shared_v[BLOCK_K][HEAD_DIM];
-    __shared__ float shared_p[BLOCK_Q][BLOCK_K];
+    for (int kv_start = 0; kv_start < seq_len; ) {
+        const int kv_rows = min(BLOCK_K, seq_len - kv_start);
+        const int elements = kv_rows * head_dim;
 
-    float row_max[ROWS_PER_WARP];
-    float row_sum[ROWS_PER_WARP];
-    float result[ROWS_PER_WARP][VALUES_PER_THREAD];
+        for (int idx = tid; idx < elements; idx += threads) {
+            const int local_row = idx / head_dim;
+            const int d = idx % head_dim;
+            const size_t global_idx = head_offset + static_cast<size_t>(kv_start + local_row) * head_dim + d;
 
-    #pragma unroll
-    for (int row = 0; row < ROWS_PER_WARP; ++row) {
-        row_max[row] = -FLT_MAX;
-        row_sum[row] = 0.0f;
-        #pragma unroll
-        for (int item = 0; item < VALUES_PER_THREAD; ++item) {
-            result[row][item] = 0.0f;
-        }
-    }
-
-    // Q stays resident during the whole K/V loop.
-    for (int idx = tid; idx < BLOCK_Q * HEAD_DIM / 4; idx += blockDim.x) {
-        int row = idx / (HEAD_DIM / 4);
-        int d = (idx % (HEAD_DIM / 4)) * 4;
-        int global_row = block_row + row;
-        size_t global_idx = (static_cast<size_t>(bh) * seq_len + global_row) * HEAD_DIM + d;
-        float4 q_value = {0.0f, 0.0f, 0.0f, 0.0f};
-        if (global_row < seq_len) {
-            q_value = FETCH_FLOAT4_CONST(q[global_idx]);
-        }
-        FETCH_FLOAT4(shared_q[row][d]) = q_value;
-    }
-    __syncthreads();
-
-    int last_query = min(block_row + BLOCK_Q, seq_len) - 1;
-
-    for (int block_col = 0; block_col < seq_len; block_col += BLOCK_K) {
-        if (causal && block_col > last_query) break;
-
-        // Transposed K makes one key per lane conflict-free during QK^T.
-        for (int idx = tid; idx < BLOCK_K * HEAD_DIM / 4; idx += blockDim.x) {
-            int col = idx / (HEAD_DIM / 4);
-            int d = (idx % (HEAD_DIM / 4)) * 4;
-            int global_col = block_col + col;
-            size_t global_idx = (static_cast<size_t>(bh) * seq_len + global_col) * HEAD_DIM + d;
-            float4 k_value = {0.0f, 0.0f, 0.0f, 0.0f};
-            float4 v_value = {0.0f, 0.0f, 0.0f, 0.0f};
-            if (global_col < seq_len) {
-                k_value = FETCH_FLOAT4_CONST(k[global_idx]);
-                v_value = FETCH_FLOAT4_CONST(v[global_idx]);
-            }
-            shared_k[d + 0][col] = k_value.x;
-            shared_k[d + 1][col] = k_value.y;
-            shared_k[d + 2][col] = k_value.z;
-            shared_k[d + 3][col] = k_value.w;
-            FETCH_FLOAT4(shared_v[col][d]) = v_value;
+            shared_k[idx] = k[global_idx];
+            shared_v[idx] = v[global_idx];
         }
         __syncthreads();
 
-        float tile_max[ROWS_PER_WARP];
-        float tile_sum[ROWS_PER_WARP];
+        for (int q_start = 0; q_start < seq_len; ) {
+            const int q_rows = min(BLOCK_Q, seq_len - q_start);
 
-        // Each lane owns one key and computes four score values.
-        #pragma unroll
-        for (int row = 0; row < ROWS_PER_WARP; ++row) {
-            int query_row = warp_row + row;
-            int key_col = block_col + lane_id;
-            bool valid_row = query_row < seq_len;
-            bool valid_key = key_col < seq_len && (!causal || key_col <= query_row);
-            bool has_valid_key = valid_row && (!causal || block_col <= query_row);
-            float score = 0.0f;
-
-            #pragma unroll
-            for (int d = 0; d < HEAD_DIM; ++d) {
-                score += shared_q[query_row - block_row][d] * shared_k[d][lane_id];
+            const size_t q_offset = head_offset + static_cast<size_t>(q_start) * head_dim;
+            for (int idx = tid; idx < q_rows * head_dim; idx += threads) {
+                shared_q[idx] = q[q_offset + idx];
             }
-            score = valid_row && valid_key ? score * scale : -FLT_MAX;
+            __syncthreads();
 
-            float max_value = score;
-            #pragma unroll
-            for (int offset = WARP_SIZE / 2; offset > 0; offset >>= 1) {
-                max_value = fmaxf(max_value, __shfl_xor_sync(0xffffffff, max_value, offset));
-            }
+            if (tid < q_rows) {
+                const int r = tid;
+                const int q_pos = q_start + r;
+                const int visible_kv_rows = causal ? min(kv_rows, q_pos - kv_start + 1) : kv_rows;
 
-            float probability = has_valid_key ? expf(score - max_value) : 0.0f;
-            shared_p[query_row - block_row][lane_id] = probability;
+                float scores[BLOCK_K];
+                for (int c = 0; c < visible_kv_rows; ++c) {
+                    float dot = 0.0f;
+                    for (int d = 0; d < head_dim; ++d) {
+                        dot += shared_q[r * head_dim + d] * shared_k[c * head_dim + d];
+                    }
+                    scores[c] = dot * scale;
+                }
 
-            float sum_value = probability;
-            #pragma unroll
-            for (int offset = WARP_SIZE / 2; offset > 0; offset >>= 1) {
-                sum_value += __shfl_xor_sync(0xffffffff, sum_value, offset);
-            }
+                if (visible_kv_rows > 0) {
+                    float tile_m = scores[0];
+                    for (int c = 1; c < visible_kv_rows; ++c) {
+                        tile_m = fmaxf(tile_m, scores[c]);
+                    }
 
-            tile_max[row] = max_value;
-            tile_sum[row] = sum_value;
-        }
-        __syncwarp();
+                    float tile_l = 0.0f;
+                    for (int c = 0; c < visible_kv_rows; ++c) {
+                        const float weight = expf(scores[c] - tile_m);
+                        scores[c] = weight;
+                        tile_l += weight;
+                    }
 
-        // Compute the local P*V tile, then merge its online-softmax state.
-        #pragma unroll
-        for (int row = 0; row < ROWS_PER_WARP; ++row) {
-            int query_row = warp_row + row;
-            bool has_valid_key = query_row < seq_len && (!causal || block_col <= query_row);
-            if (!has_valid_key) continue;
+                    for (int d = 0; d < head_dim; ++d) {  // column
+                        float tile_pv_d = 0.0f;
+                        for (int c = 0; c < visible_kv_rows; ++c) {  // row
+                            tile_pv_d += scores[c] * shared_v[c * head_dim + d];
+                        }
+                    }
 
-            float tile_result[VALUES_PER_THREAD] = {0.0f};
-            #pragma unroll
-            for (int col = 0; col < BLOCK_K; ++col) {
-                float probability = shared_p[query_row - block_row][col];
-                #pragma unroll
-                for (int item = 0; item < VALUES_PER_THREAD; ++item) {
-                    int d = item * WARP_SIZE + lane_id;
-                    tile_result[item] += probability * shared_v[col][d];
+                    const size_t row_idx = head_row_offset + q_pos;
+                    const size_t out_base = row_idx * head_dim;
+                    const bool first_tile = kv_start == 0;
+
+                    float new_m = tile_m;
+                    float new_l = tile_l;
+                    float old_mass = 0.0f;
+                    float tile_scale = 1.0f;
+
+                    if (!first_tile) {
+                        const float old_m = row_max[row_idx];
+                        const float old_l = row_sum[row_idx];
+
+                        new_m = fmaxf(old_m, tile_m);
+                        old_mass = old_l * expf(old_m - new_m);
+                        tile_scale = expf(tile_m - new_m);
+                        new_l = old_mass + tile_scale * tile_l;
+                    }
+
+                    for (int d = 0; d < head_dim; ++d) {
+                        float tile_pv_d = 0.0f;
+                        for (int c = 0; c < visible_kv_rows; ++c) {
+                            tile_pv_d += scores[c] * shared_v[c * head_dim + d];
+                        }
+
+                        const size_t out_idx = out_base + d;
+                        float numerator = tile_scale * tile_pv_d;
+                        if (!first_tile) {
+                            numerator += old_mass * output[out_idx];
+                        }
+                        output[out_idx] = numerator / new_l;
+                    }
+
+                    row_max[row_idx] = new_m;
+                    row_sum[row_idx] = new_l;
                 }
             }
-
-            float new_max = fmaxf(row_max[row], tile_max[row]);
-            float old_scale = expf(row_max[row] - new_max);
-            float tile_scale = expf(tile_max[row] - new_max);
-
-            #pragma unroll
-            for (int item = 0; item < VALUES_PER_THREAD; ++item) {
-                result[row][item] = result[row][item] * old_scale
-                    + tile_result[item] * tile_scale;
-            }
-            row_sum[row] = row_sum[row] * old_scale + tile_sum[row] * tile_scale;
-            row_max[row] = new_max;
+            __syncthreads();
+            q_start += q_rows;
         }
         __syncthreads();
-    }
-
-    #pragma unroll
-    for (int row = 0; row < ROWS_PER_WARP; ++row) {
-        int global_row = warp_row + row;
-        if (global_row >= seq_len) continue;
-
-        #pragma unroll
-        for (int item = 0; item < VALUES_PER_THREAD; ++item) {
-            int d = item * WARP_SIZE + lane_id;
-            size_t global_idx = (static_cast<size_t>(bh) * seq_len + global_row) * HEAD_DIM + d;
-            output[global_idx] = result[row][item] / row_sum[row];
-        }
+        kv_start += kv_rows;
     }
 }
 
 void launch_flash_attention_v0(
-    const float* q,
-    const float* k,
-    const float* v,
-    float* output,
-    int batch_size,
-    int head_num,
-    int seq_len,
-    int head_dim,
-    bool causal,
-    cudaStream_t stream
+    const float* q, const float* k, const float* v, float* output,
+    int batch_size, int head_num, int seq_len, int head_dim,
+    bool causal, cudaStream_t stream
 ) {
-    constexpr int BLOCK_Q{32};
+    constexpr int BLOCK_Q{16};
     constexpr int BLOCK_K{32};
-    constexpr int WARPS_PER_BLOCK{8};
-    constexpr int THREADS_PER_BLOCK = WARPS_PER_BLOCK * WARP_SIZE;
+    constexpr int THREADS_PER_BLOCK{4 * WARP_SIZE};
 
-    if (head_dim != FA_HEAD_DIM) {
-        fprintf(stderr, "flash_attention_v0 only supports head_dim=%d, got %d\n",
-            FA_HEAD_DIM, head_dim);
-        return;
+    const dim3 grid{static_cast<unsigned int>(batch_size * head_num)};
+    const dim3 block{THREADS_PER_BLOCK};
+    const size_t shared_bytes = static_cast<size_t>(2 * BLOCK_K + BLOCK_Q) * head_dim * sizeof(float);
+
+    const size_t num_rows = static_cast<size_t>(batch_size) * head_num * seq_len;
+
+    void* workspace = nullptr;
+    cudaError_t status =
+        cudaMallocAsync(&workspace, 2 * num_rows * sizeof(float), stream);
+    if (status != cudaSuccess) {
+        throw std::runtime_error(cudaGetErrorString(status));
     }
 
-    dim3 block{THREADS_PER_BLOCK};
-    dim3 grid{static_cast<unsigned int>((seq_len + BLOCK_Q - 1) / BLOCK_Q),
-              static_cast<unsigned int>(batch_size * head_num)};
-    flash_attention_v0<FA_HEAD_DIM, BLOCK_Q, BLOCK_K, WARPS_PER_BLOCK>
-        <<<grid, block, 0, stream>>>(q, k, v, output, seq_len, causal);
+    auto* row_max = static_cast<float*>(workspace);
+    float* row_sum = row_max + num_rows;
+
+    flash_attention_v0<BLOCK_Q, BLOCK_K>
+        <<<grid, block, shared_bytes, stream>>>(
+            q, k, v, output, row_max, row_sum, seq_len, head_dim, causal);
+
+    const cudaError_t launch_status = cudaGetLastError();
+    const cudaError_t free_status = cudaFreeAsync(workspace, stream);
+    status = launch_status != cudaSuccess ? launch_status : free_status;
+    if (status != cudaSuccess) {
+        throw std::runtime_error(cudaGetErrorString(status));
+    }
 }
 
 #ifdef FLASH_ATTENTION_STANDALONE
 
-bool test_flash_attention(
-    const float* h_q,
-    const float* h_k,
-    const float* h_v,
-    float* h_output,
-    float* h_ref,
-    const float* d_q,
-    const float* d_k,
-    const float* d_v,
-    float* d_output,
-    size_t tensor_size,
-    bool causal
-) {
-    printf("===== Flash Attention %s =====\n", causal ? "Causal" : "Non-causal");
-    flash_attention_cpu(h_q, h_k, h_v, h_ref,
-        FA_BATCH_SIZE, FA_HEAD_NUM, FA_SEQ_LEN, FA_HEAD_DIM, causal);
+namespace {
 
-    launch_flash_attention_v0(d_q, d_k, d_v, d_output,
-        FA_BATCH_SIZE, FA_HEAD_NUM, FA_SEQ_LEN, FA_HEAD_DIM, causal);
-    cudaError_t launch_error = cudaGetLastError();
-    if (launch_error != cudaSuccess) {
-        printf("KERNEL LAUNCH   : %s\n", cudaGetErrorString(launch_error));
-        return false;
-    }
-    cudaDeviceSynchronize();
-    cudaMemcpy(h_output, d_output, tensor_size * sizeof(float), cudaMemcpyDeviceToHost);
+bool test_flash_attention(int batch, int heads, int seq_len, bool causal, cudaStream_t stream = nullptr) {
+    const size_t count = static_cast<size_t>(batch) * heads * seq_len * FA_HEAD_DIM;
+    const size_t bytes = count * sizeof(float);
+    printf("\nB=%d H=%d N=%d D=%d causal=%s stream=%s\n", batch, heads, seq_len, FA_HEAD_DIM,
+        causal ? "true" : "false", stream ? "non-blocking" : "default");
+    fflush(stdout);
 
-    return flash_attention_cmp(h_output, h_ref, tensor_size);
+    std::vector<float> q(count), k(count), v(count), output(count), reference(count);
+    srand48(42);
+    random_tensor(q.data(), count);
+    random_tensor(k.data(), count);
+    random_tensor(v.data(), count);
+    flash_attention_cpu(q.data(), k.data(), v.data(), reference.data(),
+        batch, heads, seq_len, FA_HEAD_DIM, causal);
+
+    float* data = nullptr;
+    CUDA_CHECK(cudaMalloc(&data, 4 * bytes));
+    const std::unique_ptr<float, decltype(&cudaFree)> device_data(data, cudaFree);
+    float* d_q = device_data.get();
+    float* d_k = d_q + count;
+    float* d_v = d_k + count;
+    float* d_output = d_v + count;
+    CUDA_CHECK(cudaMemcpyAsync(d_q, q.data(), bytes, cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaMemcpyAsync(d_k, k.data(), bytes, cudaMemcpyHostToDevice, stream));
+    CUDA_CHECK(cudaMemcpyAsync(d_v, v.data(), bytes, cudaMemcpyHostToDevice, stream));
+    // All-one FP32 bit patterns are NaNs and expose missing output writes.
+    CUDA_CHECK(cudaMemsetAsync(d_output, 0xff, bytes, stream));
+
+    launch_flash_attention_v0(d_q, d_k, d_v, d_output, batch, heads, seq_len, FA_HEAD_DIM, causal, stream);
+    CUDA_CHECK(cudaMemcpyAsync(output.data(), d_output, bytes, cudaMemcpyDeviceToHost, stream));
+    CUDA_CHECK(cudaStreamSynchronize(stream));
+    return flash_attention_cmp(output.data(), reference.data(), count);
 }
 
+}  // namespace
+
 int main() {
-    constexpr size_t tensor_size = static_cast<size_t>(FA_BATCH_SIZE)
-        * FA_HEAD_NUM * FA_SEQ_LEN * FA_HEAD_DIM;
-    constexpr size_t bytes = tensor_size * sizeof(float);
+    constexpr struct {
+        int batch;
+        int heads;
+        int seq_len;
+    } shapes[] = {
+        {FA_BATCH_SIZE, FA_HEAD_NUM, FA_SEQ_LEN},
+        {FA_BATCH_SIZE, FA_HEAD_NUM, 67},
+        {2, 3, 67},
+    };
 
-    float* h_q = static_cast<float*>(calloc(tensor_size, sizeof(float)));
-    float* h_k = static_cast<float*>(calloc(tensor_size, sizeof(float)));
-    float* h_v = static_cast<float*>(calloc(tensor_size, sizeof(float)));
-    float* h_output = static_cast<float*>(calloc(tensor_size, sizeof(float)));
-    float* h_ref = static_cast<float*>(calloc(tensor_size, sizeof(float)));
+    cudaStream_t stream = nullptr;
+    int result = EXIT_FAILURE;
+    try {
+        for (const auto& [batch, heads, seq_len] : shapes) {
+            for (bool causal : {false, true}) {
+                if (!test_flash_attention(batch, heads, seq_len, causal)) {
+                    return EXIT_FAILURE;
+                }
+            }
+        }
 
-    random_tensor(h_q, tensor_size);
-    random_tensor(h_k, tensor_size);
-    random_tensor(h_v, tensor_size);
+        CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
+        if (test_flash_attention(2, 3, 67, true, stream)) {
+            result = EXIT_SUCCESS;
+        }
+    } catch (const std::exception& error) {
+        fprintf(stderr, "%s\n", error.what());
+    }
 
-    float *d_q = nullptr, *d_k = nullptr, *d_v = nullptr, *d_output = nullptr;
-    cudaMalloc(&d_q, bytes);
-    cudaMalloc(&d_k, bytes);
-    cudaMalloc(&d_v, bytes);
-    cudaMalloc(&d_output, bytes);
-    cudaMemcpy(d_q, h_q, bytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_k, h_k, bytes, cudaMemcpyHostToDevice);
-    cudaMemcpy(d_v, h_v, bytes, cudaMemcpyHostToDevice);
-
-    printf("B=%d  H=%d  N=%d  D=%d\n\n",
-        FA_BATCH_SIZE, FA_HEAD_NUM, FA_SEQ_LEN, FA_HEAD_DIM);
-    bool non_causal_pass = test_flash_attention(
-        h_q, h_k, h_v, h_output, h_ref,
-        d_q, d_k, d_v, d_output, tensor_size, false);
-    bool causal_pass = test_flash_attention(
-        h_q, h_k, h_v, h_output, h_ref,
-        d_q, d_k, d_v, d_output, tensor_size, true);
-
-    cudaFree(d_q);
-    cudaFree(d_k);
-    cudaFree(d_v);
-    cudaFree(d_output);
-    free(h_q);
-    free(h_k);
-    free(h_v);
-    free(h_output);
-    free(h_ref);
-
-    return non_causal_pass && causal_pass ? 0 : 1;
+    if (stream) {
+        const cudaError_t status = cudaStreamDestroy(stream);
+        if (status != cudaSuccess) {
+            fprintf(stderr, "cudaStreamDestroy: %s\n", cudaGetErrorString(status));
+            result = EXIT_FAILURE;
+        }
+    }
+    return result;
 }
 
 #endif

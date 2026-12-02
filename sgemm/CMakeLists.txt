@@ -6,60 +6,25 @@ set(SGEMM_KERNELS
     sgemm_v4.cu
     sgemm_v5.cu
 )
+add_cuda_operator_standalones(SGEMM_STANDALONE ${SGEMM_KERNELS})
 
-foreach(KERNEL_FILE ${SGEMM_KERNELS})
-    get_filename_component(TARGET_NAME
-        ${KERNEL_FILE}
-        NAME_WE
-    )
+find_package(CUDAToolkit REQUIRED)
+add_cuda_operator_executable(bm_sgemm bm_sgemm.cu sgemm_v5.cu)
+target_compile_definitions(bm_sgemm PRIVATE SGEMM_BENCHMARK_BUILD_CONFIG="$<CONFIG>")
+target_link_libraries(bm_sgemm PRIVATE CUDA::cublas)
 
-    add_executable(${TARGET_NAME} ${KERNEL_FILE})
+if(BUILD_TESTING)
+    function(add_sgemm_test shape m k n)
+        set(target test_sgemm_${shape})
+        add_cuda_operator_executable(${target} test_sgemm.cu sgemm_v5.cu)
+        target_compile_definitions(${target} PRIVATE
+            SGEMM_V5_TEST_M=${m}
+            SGEMM_V5_TEST_K=${k}
+            SGEMM_V5_TEST_N=${n}
+        )
+        add_cuda_operator_test(sgemm ${shape} ${target})
+    endfunction()
 
-    target_include_directories(${TARGET_NAME}
-        PRIVATE
-        ${CMAKE_CURRENT_SOURCE_DIR}
-    )
-
-    target_compile_definitions(${TARGET_NAME}
-        PRIVATE
-        SGEMM_STANDALONE
-    )
-
-    target_link_libraries(${TARGET_NAME}
-        PRIVATE
-        cublas
-    )
-
-    target_compile_options(${TARGET_NAME}
-        PRIVATE
-        $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CUDA>>:-g -G>
-        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-lineinfo -Xptxas=-v>
-    )
-endforeach()
-
-# Benchmark
-add_executable(bm_sgemm
-    bm_sgemm.cu
-    ${SGEMM_KERNELS}
-)
-
-target_include_directories(bm_sgemm
-    PRIVATE
-    ${CMAKE_CURRENT_SOURCE_DIR}
-    ${PROJECT_SOURCE_DIR}/include
-)
-
-target_compile_definitions(bm_sgemm PRIVATE
-    SGEMM_BENCHMARK_BUILD_CONFIG="$<CONFIG>"
-)
-
-target_link_libraries(bm_sgemm
-    PRIVATE
-    cublas
-)
-
-target_compile_options(bm_sgemm
-    PRIVATE
-    $<$<AND:$<CONFIG:Debug>,$<COMPILE_LANGUAGE:CUDA>>:-g -G>
-    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-lineinfo>
-)
+    add_sgemm_test(aligned 128 128 128)
+    add_sgemm_test(tail 129 130 131)
+endif()

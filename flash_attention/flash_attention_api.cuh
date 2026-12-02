@@ -2,6 +2,7 @@
 
 #include <cuda_runtime_api.h>
 
+// FP32 forward. Q, K, V and output are contiguous [B, H, N, D].
 void launch_flash_attention_v0(
     const float* q,
     const float* k,

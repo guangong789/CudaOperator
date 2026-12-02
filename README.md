@@ -12,7 +12,7 @@
 
 ## 构建
 
-工程默认将目标 GPU 架构设为 `sm_86`。在其他架构上构建时，需要修改根目录 `CMakeLists.txt` 中的 `CMAKE_CUDA_ARCHITECTURES`。
+新构建目录默认使用 `sm_86`。可以在配置时传入 `-DCMAKE_CUDA_ARCHITECTURES=86` 或其他目标架构号。已有构建目录沿用缓存的架构设置。
 
 ```bash
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
@@ -54,24 +54,38 @@ cmake --build build --parallel
 
 ## Flash Attention
 
-项目实现 FP32 Flash Attention forward kernel，输入布局为 `[batch, head, sequence, head_dim]`。Kernel 使用 tiled Q/K/V 和 online softmax，不生成完整的 attention score 矩阵，支持 causal、non-causal 和不规则 sequence length。
+v0 基准实现 FP32 Flash Attention forward，输入布局为 `[batch, head, sequence, head_dim]`。Kernel 使用 tiled Q/K/V 和 online softmax，支持 causal、non-causal 和不规则 sequence length。
 
-当前实现固定支持 `head_dim = 64`。算法、内存布局和状态合并方式见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
+正确性测试和 benchmark 使用 `head_dim = 64`。算法、内存布局和状态合并方式见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
 
 ## 验证
 
-完成上述构建后，从仓库根目录运行 Flash Attention 的独立正确性验证程序。
+完成构建后，在有兼容 NVIDIA GPU 的机器上运行四个模块的 CPU 对拍。
 
 ```bash
-./build/flash_attention_v0
+ctest --test-dir build --output-on-failure
 ```
 
-程序使用 `B=1, H=2, N=256, D=64` 的输入，分别将 non-causal 和 causal 的 CUDA 输出与 CPU reference 比较。两种模式均通过时，程序返回退出码 `0`。
+- **Reduce** 比较 v7 和 CUB 的每个 block 部分和，覆盖对齐输入和需要补零的尾部。
+- **SGEMM** 比较 v5 的有效输出列，覆盖 `128×128×128` 和 `129×130×131` 两组 `(M,K,N)` 尺寸。
+- **Softmax** 验证 v0–v3 在随机、常数和大幅度 logits 下的输出。
+- **Flash Attention** 验证 v0 的 causal 和 non-causal 输出，覆盖默认形状、Q/KV 尾块、多 batch 多 head 和非默认 CUDA stream。
+
+单模块脚本会构建对应的测试程序并调用 CTest。
+
+```bash
+./reduce/test_reduce.sh
+./sgemm/test_sgemm.sh
+./softmax/test_softmax.sh
+./flash_attention/test_flash_attention.sh
+```
+
+脚本默认使用仓库根目录下已配置好的 `build/`，也可以在第一个参数传入其他构建目录。配置时传入 `-DBUILD_TESTING=OFF` 可只构建常规算子和 benchmark。
 
 性能数据记录于 WSL2 上的 Ubuntu，使用 CUDA Toolkit 12.4 和 RTX 3060 Laptop GPU（`sm_86`）。输入规模见各算子文档。
 
 ## 当前限制
 
-- Flash Attention 仅实现 FP32 forward，固定 `head_dim = 64`。
+- Flash Attention 当前实现 FP32 forward，`head_dim` 受每个 block 的动态 shared memory 容量限制。
 - Reduce、SGEMM 和 Softmax 的部分版本使用编译期固定的输入规模。
 - 当前接口未包含跨 GPU 通信和分布式执行。
