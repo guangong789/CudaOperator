@@ -13,25 +13,23 @@
 #endif
 
 namespace {
+    constexpr int BM_BATCH_SIZE{4};
+    constexpr int BM_HEAD_NUM{8};
+    constexpr int BM_SEQ_LEN{1024};
+    constexpr int BM_HEAD_DIM{64};
+    constexpr int WARMUP{20};
+    constexpr int ITER{20};
+    constexpr int BATCHES{5};
+    constexpr long SEED{2026};
 
-constexpr int BM_BATCH_SIZE{4};
-constexpr int BM_HEAD_NUM{8};
-constexpr int BM_SEQ_LEN{1024};
-constexpr int BM_HEAD_DIM{64};
-constexpr int WARMUP{20};
-constexpr int ITER{20};
-constexpr int BATCHES{5};
-constexpr long SEED{2026};
-
-double calc_tflops(double ms, bool causal) {
-    const double score_count = causal
-        ? static_cast<double>(BM_SEQ_LEN) * (BM_SEQ_LEN + 1) / 2.0
-        : static_cast<double>(BM_SEQ_LEN) * BM_SEQ_LEN;
-    const double flop = 4.0 * BM_BATCH_SIZE * BM_HEAD_NUM * score_count * BM_HEAD_DIM;
-    return flop / (ms * 1e9);
+    double calc_tflops(double ms, bool causal) {
+        const double score_count = causal
+            ? static_cast<double>(BM_SEQ_LEN) * (BM_SEQ_LEN + 1) / 2.0
+            : static_cast<double>(BM_SEQ_LEN) * BM_SEQ_LEN;
+        const double flop = 4.0 * BM_BATCH_SIZE * BM_HEAD_NUM * score_count * BM_HEAD_DIM;
+        return flop / (ms * 1e9);
+    }
 }
-
-}  // namespace
 
 int main() {
     constexpr size_t count = static_cast<size_t>(BM_BATCH_SIZE)

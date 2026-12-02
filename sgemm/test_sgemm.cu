@@ -6,7 +6,7 @@
 #include <vector>
 
 #include <cudaHelper/cuda_check.cuh>
-#include <sgemm_global.cuh>
+#include <sgemm_reference.cuh>
 
 int main() {
     constexpr size_t count_a = static_cast<size_t>(M) * K_PAD;
@@ -16,7 +16,8 @@ int main() {
     constexpr size_t bytes_b = count_b * sizeof(float);
     constexpr size_t bytes_c = count_c * sizeof(float);
 
-    printf("sgemm_v5 M=%d K=%d N=%d\n", M, K, N);
+    printf("%s M=%d K=%d N=%d\n", TEST_KERNEL, M, K, N);
+    fflush(stdout);
     try {
         std::vector<float> a(count_a), b(count_b), output(count_c), reference(count_c);
         srand48(2026);
@@ -34,7 +35,7 @@ int main() {
         CUDA_CHECK(cudaMemcpy(d_b, b.data(), bytes_b, cudaMemcpyHostToDevice));
 
         CUDA_CHECK(cudaMemset(d_c, 0xff, bytes_c));
-        launch_sgemm_v5(d_a, d_b, d_c);
+        TEST_LAUNCH(d_a, d_b, d_c);
         CUDA_CHECK(cudaGetLastError());
         CUDA_CHECK(cudaMemcpy(output.data(), d_c, bytes_c, cudaMemcpyDeviceToHost));
 

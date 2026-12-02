@@ -8,7 +8,7 @@
 #include <cuda_runtime.h>
 
 #include <cudaHelper/benchmark.cuh>
-#include <reduce_global.cuh>
+#include <reduce_reference.cuh>
 
 #ifndef REDUCE_BENCHMARK_BUILD_CONFIG
 #define REDUCE_BENCHMARK_BUILD_CONFIG ""

@@ -48,37 +48,3 @@ void launch_softmax_v4(float* input, float* output) {
 
     softmax_v4<WARPS_PER_BLOCK><<<grid, block>>>(input, output);
 }
-
-#ifdef SOFTMAX_STANDALONE
-
-int main() {
-    constexpr size_t m_size = M * N * sizeof(float);
-    float *mH_input = (float *)calloc(M * N, sizeof(float));
-    float *mH_output = (float *)calloc(M * N, sizeof(float));
-    float *mH_ref = (float *)calloc(M * N, sizeof(float));
-
-    random_m(M, N, mH_input);
-
-    float *mD_input, *mD_output;
-    cudaMalloc((void **)&mD_input, m_size);
-    cudaMalloc((void **)&mD_output, m_size);
-    cudaMemcpy(mD_input, mH_input, m_size, cudaMemcpyHostToDevice);
-
-    // softmax_cpu(mH_input, mH_ref);
-
-    launch_softmax_v4(mD_input, mD_output);
-    cudaDeviceSynchronize();
-
-    // cudaMemcpy(mH_output, mD_output, m_size, cudaMemcpyDeviceToHost);
-    // softmax_cmp(mH_output, mH_ref);
-
-    cudaFree(mD_input);
-    cudaFree(mD_output);
-    free(mH_input);
-    free(mH_output);
-    free(mH_ref);
-
-    return 0;
-}
-
-#endif

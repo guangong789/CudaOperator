@@ -5,7 +5,7 @@
 #include <unistd.h>
 
 #include <cudaHelper/benchmark.cuh>
-#include <softmax_global.cuh>
+#include <softmax_reference.cuh>
 
 #ifndef SOFTMAX_BENCHMARK_BUILD_CONFIG
 #define SOFTMAX_BENCHMARK_BUILD_CONFIG ""

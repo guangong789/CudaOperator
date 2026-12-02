@@ -59,39 +59,4 @@ void launch_reduce_v7(float* d_input, float* d_output, int tpb) {
     dim3 block(tpb);
 
     reduce<num_per_block, NUM_PER_THREAD><<<grid, block>>>(d_input, d_output);
-#ifndef REDUCE_BENCHMARK
-    cudaDeviceSynchronize();
-#endif
 }
-
-#ifndef REDUCE_BENCHMARK
-int main() {
-    float* input = (float*)calloc(N_PADDED, sizeof(float));
-    float* d_input;
-    cudaMalloc((void**)&d_input, N_PADDED * sizeof(float));
-
-    constexpr int thread_num     = N_PADDED / NUM_PER_THREAD;
-    constexpr int block_num      = thread_num / THREAD_PER_BLOCK;
-    constexpr int num_per_block  = N_PADDED / block_num;
-
-    float* output = (float*)malloc(block_num * sizeof(float));
-    float* d_output;
-    cudaMalloc((void**)&d_output, block_num * sizeof(float));
-    float* res    = (float*)malloc(block_num * sizeof(float));
-
-    for (int i = 0; i < N; ++i) {
-        input[i] = 2.0 * (float)drand48() - 1.0;
-    }
-
-    cudaMemcpy(d_input, input, N_PADDED * sizeof(float), cudaMemcpyHostToDevice);
-    launch_reduce_v7(d_input, d_output, THREAD_PER_BLOCK);
-
-    free(input);
-    free(output);
-    free(res);
-    cudaFree(d_input);
-    cudaFree(d_output);
-
-    return 0;
-}
-#endif

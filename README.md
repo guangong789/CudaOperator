@@ -56,7 +56,7 @@ cmake --build build --parallel
 
 v0 基准实现 FP32 Flash Attention forward，输入布局为 `[batch, head, sequence, head_dim]`。Kernel 使用 tiled Q/K/V 和 online softmax，支持 causal、non-causal 和不规则 sequence length。
 
-正确性测试和 benchmark 使用 `head_dim = 64`。算法、内存布局和状态合并方式见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
+正确性测试覆盖 `head_dim = 63/64/128`，benchmark 使用 `head_dim = 64`。算法、内存布局和状态合并方式见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
 
 ## 验证
 
@@ -66,21 +66,24 @@ v0 基准实现 FP32 Flash Attention forward，输入布局为 `[batch, head, se
 ctest --test-dir build --output-on-failure
 ```
 
-- **Reduce** 比较 v7 和 CUB 的每个 block 部分和，覆盖对齐输入和需要补零的尾部。
-- **SGEMM** 比较 v5 的有效输出列，覆盖 `128×128×128` 和 `129×130×131` 两组 `(M,K,N)` 尺寸。
-- **Softmax** 验证 v0–v3 在随机、常数和大幅度 logits 下的输出。
-- **Flash Attention** 验证 v0 的 causal 和 non-causal 输出，覆盖默认形状、Q/KV 尾块、多 batch 多 head 和非默认 CUDA stream。
+- **Reduce** 的 v0–v7 和 `cub` 逐 block 对拍部分和，覆盖单元素、block 边界和补零边界。v4、v7 与 `cub` 还覆盖历史大尺寸，包括 `32M±1` 和 `64M`。
+- **SGEMM** 的 v0–v5 覆盖单元素、对齐、多维尾块、skinny K 和长 K 矩形。v5 还覆盖历史的大 K、Transformer 和不规则尺寸。
+- **Softmax** 的 v0–v5 覆盖随机、常数、大幅度 logits 和逐行偏移的尖峰。公共形状包含 `4096×1024` 和 `8×128`，v4/v5 另测 `8×132` 的向量尾块。
+- **Flash Attention** 的 v0 覆盖两种 mask 模式、Q/KV tile 边界、`D=63/64/128`、多 batch 多 head、非默认 stream，以及跨 KV tile 更新最大 logit 的情形。
 
-单模块脚本会构建对应的测试程序并调用 CTest。
+单模块脚本会构建对应的测试程序，再由 CTest 运行该版本的全部用例并显示逐项对拍结果。
 
 ```bash
-./reduce/test_reduce.sh
-./sgemm/test_sgemm.sh
-./softmax/test_softmax.sh
-./flash_attention/test_flash_attention.sh
+./reduce/test_reduce.sh --version v4
+./sgemm/test_sgemm.sh --version v5
+./softmax/test_softmax.sh --version v5
+./flash_attention/test_flash_attention.sh --version v0
+ctest --test-dir build -N -L '^sgemm[.]v5$'
 ```
 
-脚本默认使用仓库根目录下已配置好的 `build/`，也可以在第一个参数传入其他构建目录。配置时传入 `-DBUILD_TESTING=OFF` 可只构建常规算子和 benchmark。
+省略 `--version` 会运行该模块的全部版本。脚本默认使用仓库根目录下已配置好的 `build/`，也可以传入其他构建目录。配置时传入 `-DBUILD_TESTING=OFF` 可只构建常规算子和 benchmark。
+
+GitHub Actions 的 **CUDA correctness** 工作流可以手动选择 `module` 和 `version`，并调用相同的脚本。它使用标签为 `cuda-gpu` 的 runner，也可以通过仓库变量 `CUDA_TEST_RUNNER` 指定其他 runner 标签。runner 需具备 CUDA 编译工具链和兼容 GPU，构建架构可通过 `CUDA_TEST_ARCHITECTURES` 指定。
 
 性能数据记录于 WSL2 上的 Ubuntu，使用 CUDA Toolkit 12.4 和 RTX 3060 Laptop GPU（`sm_86`）。输入规模见各算子文档。
 

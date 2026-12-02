@@ -10,7 +10,7 @@
 #include <unistd.h>
 
 #include <cudaHelper/benchmark.cuh>
-#include <sgemm_global.cuh>
+#include <sgemm_reference.cuh>
 
 #ifndef SGEMM_BENCHMARK_BUILD_CONFIG
 #define SGEMM_BENCHMARK_BUILD_CONFIG ""

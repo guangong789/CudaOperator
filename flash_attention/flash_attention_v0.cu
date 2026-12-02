@@ -1,13 +1,8 @@
 #include <stdexcept>
 
-#include <flash_attention_global.cuh>
+#include <cuda_runtime.h>
 
-#ifdef FLASH_ATTENTION_STANDALONE
-#include <exception>
-#include <memory>
-
-#include <cudaHelper/cuda_check.cuh>
-#endif
+#include <flash_attention_api.cuh>
 
 constexpr int WARP_SIZE{32};
 
@@ -76,13 +71,6 @@ __global__ void flash_attention_v0(
                         const float weight = expf(scores[c] - tile_m);
                         scores[c] = weight;
                         tile_l += weight;
-                    }
-
-                    for (int d = 0; d < head_dim; ++d) {  // column
-                        float tile_pv_d = 0.0f;
-                        for (int c = 0; c < visible_kv_rows; ++c) {  // row
-                            tile_pv_d += scores[c] * shared_v[c * head_dim + d];
-                        }
                     }
 
                     const size_t row_idx = head_row_offset + q_pos;
@@ -166,85 +154,3 @@ void launch_flash_attention_v0(
         throw std::runtime_error(cudaGetErrorString(status));
     }
 }
-
-#ifdef FLASH_ATTENTION_STANDALONE
-
-namespace {
-
-bool test_flash_attention(int batch, int heads, int seq_len, bool causal, cudaStream_t stream = nullptr) {
-    const size_t count = static_cast<size_t>(batch) * heads * seq_len * FA_HEAD_DIM;
-    const size_t bytes = count * sizeof(float);
-    printf("\nB=%d H=%d N=%d D=%d causal=%s stream=%s\n", batch, heads, seq_len, FA_HEAD_DIM,
-        causal ? "true" : "false", stream ? "non-blocking" : "default");
-    fflush(stdout);
-
-    std::vector<float> q(count), k(count), v(count), output(count), reference(count);
-    srand48(42);
-    random_tensor(q.data(), count);
-    random_tensor(k.data(), count);
-    random_tensor(v.data(), count);
-    flash_attention_cpu(q.data(), k.data(), v.data(), reference.data(),
-        batch, heads, seq_len, FA_HEAD_DIM, causal);
-
-    float* data = nullptr;
-    CUDA_CHECK(cudaMalloc(&data, 4 * bytes));
-    const std::unique_ptr<float, decltype(&cudaFree)> device_data(data, cudaFree);
-    float* d_q = device_data.get();
-    float* d_k = d_q + count;
-    float* d_v = d_k + count;
-    float* d_output = d_v + count;
-    CUDA_CHECK(cudaMemcpyAsync(d_q, q.data(), bytes, cudaMemcpyHostToDevice, stream));
-    CUDA_CHECK(cudaMemcpyAsync(d_k, k.data(), bytes, cudaMemcpyHostToDevice, stream));
-    CUDA_CHECK(cudaMemcpyAsync(d_v, v.data(), bytes, cudaMemcpyHostToDevice, stream));
-    // All-one FP32 bit patterns are NaNs and expose missing output writes.
-    CUDA_CHECK(cudaMemsetAsync(d_output, 0xff, bytes, stream));
-
-    launch_flash_attention_v0(d_q, d_k, d_v, d_output, batch, heads, seq_len, FA_HEAD_DIM, causal, stream);
-    CUDA_CHECK(cudaMemcpyAsync(output.data(), d_output, bytes, cudaMemcpyDeviceToHost, stream));
-    CUDA_CHECK(cudaStreamSynchronize(stream));
-    return flash_attention_cmp(output.data(), reference.data(), count);
-}
-
-}  // namespace
-
-int main() {
-    constexpr struct {
-        int batch;
-        int heads;
-        int seq_len;
-    } shapes[] = {
-        {FA_BATCH_SIZE, FA_HEAD_NUM, FA_SEQ_LEN},
-        {FA_BATCH_SIZE, FA_HEAD_NUM, 67},
-        {2, 3, 67},
-    };
-
-    cudaStream_t stream = nullptr;
-    int result = EXIT_FAILURE;
-    try {
-        for (const auto& [batch, heads, seq_len] : shapes) {
-            for (bool causal : {false, true}) {
-                if (!test_flash_attention(batch, heads, seq_len, causal)) {
-                    return EXIT_FAILURE;
-                }
-            }
-        }
-
-        CUDA_CHECK(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
-        if (test_flash_attention(2, 3, 67, true, stream)) {
-            result = EXIT_SUCCESS;
-        }
-    } catch (const std::exception& error) {
-        fprintf(stderr, "%s\n", error.what());
-    }
-
-    if (stream) {
-        const cudaError_t status = cudaStreamDestroy(stream);
-        if (status != cudaSuccess) {
-            fprintf(stderr, "cudaStreamDestroy: %s\n", cudaGetErrorString(status));
-            result = EXIT_FAILURE;
-        }
-    }
-    return result;
-}
-
-#endif

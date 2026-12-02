@@ -1,0 +1,36 @@
+name: CUDA correctness
+run-name: ${{ inputs.module }} ${{ inputs.version }} correctness
+
+on:
+  workflow_dispatch:
+    inputs:
+      module:
+        description: Operator module
+        type: choice
+        required: true
+        options:
+          - sgemm
+          - reduce
+          - softmax
+          - flash_attention
+      version:
+        description: Kernel version for the selected module (for example v5 or cub)
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  correctness:
+    runs-on: ${{ vars.CUDA_TEST_RUNNER || 'cuda-gpu' }}
+    env:
+      TEST_MODULE: ${{ inputs.module }}
+      TEST_VERSION: ${{ inputs.version }}
+      CUDAARCHS: ${{ vars.CUDA_TEST_ARCHITECTURES }}
+    steps:
+      - uses: actions/checkout@v6
+      - name: Configure CUDA tests
+        run: cmake -S . -B build-cuda-tests -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+      - name: Run the selected correctness suite
+        run: bash scripts/test_module.sh "$TEST_MODULE" --version "$TEST_VERSION" build-cuda-tests
