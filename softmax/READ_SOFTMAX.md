@@ -74,6 +74,50 @@ mem pipeline busy 降低了 81%，在这一版代码中完全去掉了共享内�
 查看调度器发现 no eligible 百分比相较上一版本增加了 42%，达到了 83%，在 warp statistics 中看到 stall long scoreboard 大幅增加，因为移除了速度更快的 shared mem 后，从 global mem 拿取数据的延迟更加明显了。  
 # VERSION 5: Online Softmax  
 ![alt text](assets/image-27.png)  
+
+## 在线更新最大值与指数和
+
+依次读入 $x_0, x_1, \ldots$。处理完 $x_i$ 后，$m_i$ 是当前最大值，$s_i$ 是以 $m_i$ 为基准的指数和。
+
+$$
+m_i = \max_{0 \le j \le i} x_j, \qquad
+s_i = \sum_{j=0}^{i} \exp(x_j - m_i)
+$$
+
+读入 $x_0$ 时，$m_0 = x_0$，因此 $s_0 = \exp(x_0 - m_0) = 1$。
+
+读入 $x_1$ 后，$m_1 = \max(m_0, x_1)$。把旧的指数和 $s_0$ 换算到新的最大值 $m_1$，再加上 $x_1$ 对应的项。
+
+$$
+\begin{aligned}
+s_1 &= \exp(x_0 - m_1) + \exp(x_1 - m_1) \\
+    &= \exp(x_0 - m_0) \exp(m_0 - m_1) + \exp(x_1 - m_1) \\
+    &= s_0 \exp(m_0 - m_1) + \exp(x_1 - m_1)
+\end{aligned}
+$$
+
+读入 $x_2$ 后，$m_2 = \max(m_1, x_2)$。前两项以同一个因子 $\exp(m_1 - m_2)$ 缩放，因此可以直接使用 $s_1$。
+
+$$
+\begin{aligned}
+s_2 &= \exp(x_0 - m_2) + \exp(x_1 - m_2) + \exp(x_2 - m_2) \\
+    &= \bigl(\exp(x_0 - m_1) + \exp(x_1 - m_1)\bigr) \exp(m_1 - m_2)
+       + \exp(x_2 - m_2) \\
+    &= s_1 \exp(m_1 - m_2) + \exp(x_2 - m_2)
+\end{aligned}
+$$
+
+对任意后续元素 $x_n$（$n \ge 1$），使用同样的递推式。
+
+$$
+\begin{aligned}
+m_n &= \max(m_{n-1}, x_n) \\
+s_n &= s_{n-1} \exp(m_{n-1} - m_n) + \exp(x_n - m_n)
+\end{aligned}
+$$
+
+每读入一个元素，只需根据上一轮的 $(m_{n-1}, s_{n-1})$ 更新状态。这样，一次遍历就能同时得到最终的最大值和 Softmax 分母。
+
 ## Overview  
 ![alt text](assets/image-29.png)  
 ## SOL  
