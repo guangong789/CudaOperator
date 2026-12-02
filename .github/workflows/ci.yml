@@ -1,0 +1,12 @@
+name: CudaOperator CI
+
+on: [push, pull_request]
+
+jobs:
+  shell-syntax:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+      - name: Check shared test script
+        run: |
+          bash -n scripts/test_module.sh
