@@ -10,6 +10,13 @@
 #include <cudaHelper/cuda_check.cuh>
 #include <flash_attention_global.cuh>
 
+#ifndef RUN_LAUNCH
+#define RUN_LAUNCH launch_flash_attention_v0
+#endif
+#ifndef RUN_KERNEL
+#define RUN_KERNEL "flash_attention_v0"
+#endif
+
 namespace {
     struct TestCase {
         int batch;
@@ -44,8 +51,8 @@ namespace {
             count *= extent;
         }
         const size_t bytes = count * sizeof(float);
-        printf("flash_attention_v0 B=%d H=%d N=%d D=%d causal=%s stream=%s input=%s\n",
-            batch, heads, length, dim, causal ? "true" : "false", non_blocking ? "non-blocking" : "default",
+        printf("%s B=%d H=%d N=%d D=%d causal=%s stream=%s input=%s\n",
+            RUN_KERNEL, batch, heads, length, dim, causal ? "true" : "false", non_blocking ? "non-blocking" : "default",
             changing_tile_max ? "changing_tile_max" : "random");
         fflush(stdout);
 
@@ -85,7 +92,7 @@ namespace {
         CUDA_CHECK(cudaMemcpyAsync(d_k, k.data(), bytes, cudaMemcpyHostToDevice, stream));
         CUDA_CHECK(cudaMemcpyAsync(d_v, v.data(), bytes, cudaMemcpyHostToDevice, stream));
         CUDA_CHECK(cudaMemsetAsync(d_output, 0xff, bytes, stream));
-        launch_flash_attention_v0(d_q, d_k, d_v, d_output, batch, heads, length, dim, causal, stream);
+        RUN_LAUNCH(d_q, d_k, d_v, d_output, batch, heads, length, dim, causal, stream);
         CUDA_CHECK(cudaMemcpyAsync(output.data(), d_output, bytes, cudaMemcpyDeviceToHost, stream));
         CUDA_CHECK(cudaStreamSynchronize(stream));
         if (stream) {

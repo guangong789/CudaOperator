@@ -1,0 +1,70 @@
+{
+  "schema_version": 1,
+  "core": {
+    "version": 1,
+    "sections": ["LaunchStats", "SpeedOfLight", "Occupancy"],
+    "replay_mode": "kernel",
+    "cache_control": "all",
+    "clock_control": "none",
+    "metrics": {
+      "duration": {"name": "gpu__time_duration.sum", "unit": "ns", "required": true},
+      "grid_size": {"name": "launch__grid_size", "unit": "blocks", "required": true},
+      "block_size": {"name": "launch__block_size", "unit": "threads", "required": true},
+      "registers_per_thread": {"name": "launch__registers_per_thread", "unit": "registers/thread", "required": true},
+      "dynamic_shared_memory": {"name": "launch__shared_mem_per_block_dynamic", "unit": "bytes/block", "required": true},
+      "waves_per_sm": {"name": "launch__waves_per_multiprocessor", "unit": "waves/SM", "required": true},
+      "sm_throughput": {"name": "sm__throughput.avg.pct_of_peak_sustained_elapsed", "unit": "%", "required": false},
+      "dram_throughput": {"name": "gpu__dram_throughput.avg.pct_of_peak_sustained_elapsed", "unit": "%", "required": false},
+      "achieved_occupancy": {"name": "sm__warps_active.avg.pct_of_peak_sustained_active", "unit": "%", "required": false}
+    }
+  },
+  "scheduler": {
+    "version": 1,
+    "sections": ["SchedulerStats", "WarpStateStats"],
+    "metrics": {
+      "active_warps": {"name": "smsp__warps_active.avg.per_cycle_active", "unit": "warps/active cycle", "required": true},
+      "eligible_warps": {"name": "smsp__warps_eligible.avg.per_cycle_active", "unit": "warps/active cycle", "required": true},
+      "issued_warps": {"name": "smsp__issue_active.avg.per_cycle_active", "unit": "warps/active cycle", "required": true},
+      "issue_active": {"name": "smsp__issue_active.avg.pct_of_peak_sustained_active", "unit": "%", "required": true},
+      "stall_barrier": {"name": "smsp__average_warps_issue_stalled_barrier_per_issue_active.ratio", "unit": "warp-cycles/issue cycle", "required": true},
+      "stall_short_scoreboard": {"name": "smsp__average_warps_issue_stalled_short_scoreboard_per_issue_active.ratio", "unit": "warp-cycles/issue cycle", "required": true},
+      "stall_long_scoreboard": {"name": "smsp__average_warps_issue_stalled_long_scoreboard_per_issue_active.ratio", "unit": "warp-cycles/issue cycle", "required": true},
+      "stall_wait": {"name": "smsp__average_warps_issue_stalled_wait_per_issue_active.ratio", "unit": "warp-cycles/issue cycle", "required": true},
+      "active_threads_per_instruction": {"name": "smsp__thread_inst_executed_per_inst_executed.ratio", "unit": "threads/instruction", "required": true},
+      "predicated_on_threads_per_instruction": {"name": "smsp__thread_inst_executed_pred_on_per_inst_executed.ratio", "unit": "threads/instruction", "required": true},
+      "theoretical_occupancy": {"name": "sm__maximum_warps_per_active_cycle_pct", "unit": "%", "required": false},
+      "driver_shared_memory": {"name": "launch__shared_mem_per_block_driver", "unit": "bytes/block", "required": false},
+      "block_limit_shared_memory": {"name": "launch__occupancy_limit_shared_mem", "unit": "blocks/SM", "required": false},
+      "allocated_shared_memory": {"name": "launch__shared_mem_per_block_allocated", "unit": "bytes/block", "required": false},
+      "shared_memory_config_size": {"name": "launch__shared_mem_config_size", "unit": "bytes", "required": false}
+    }
+  },
+  "memory": {
+    "version": 1,
+    "sections": ["MemoryWorkloadAnalysis", "MemoryWorkloadAnalysis_Tables", "SourceCounters"],
+    "additional_metrics": ["lts__t_sectors_op_read.sum", "lts__t_sectors_op_write.sum"],
+    "metrics": {
+      "shared_load_bank_conflicts": {"name": "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum", "unit": "conflicts", "required": true},
+      "shared_store_bank_conflicts": {"name": "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum", "unit": "conflicts", "required": true},
+      "shared_load_requests": {"name": "smsp__sass_inst_executed_op_shared_ld.sum", "raw_unit": "inst", "unit": "requests", "required": true},
+      "shared_store_requests": {"name": "smsp__sass_inst_executed_op_shared_st.sum", "raw_unit": "inst", "unit": "requests", "required": true},
+      "shared_load_wavefronts": {"name": "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_ld.sum", "unit": "wavefronts", "required": true},
+      "shared_store_wavefronts": {"name": "l1tex__data_pipe_lsu_wavefronts_mem_shared_op_st.sum", "unit": "wavefronts", "required": true},
+      "shared_excessive_wavefronts": {"name": "derived__memory_l1_wavefronts_shared_excessive", "raw_unit": "byte", "unit": "wavefronts", "required": false},
+      "global_load_requests": {"name": "l1tex__t_requests_pipe_lsu_mem_global_op_ld.sum", "unit": "requests", "required": true},
+      "global_store_requests": {"name": "l1tex__t_requests_pipe_lsu_mem_global_op_st.sum", "unit": "requests", "required": true},
+      "global_load_sectors": {"name": "l1tex__t_sectors_pipe_lsu_mem_global_op_ld.sum", "unit": "sectors", "required": true},
+      "global_store_sectors": {"name": "l1tex__t_sectors_pipe_lsu_mem_global_op_st.sum", "unit": "sectors", "required": true},
+      "global_load_bytes_per_sector": {"name": "smsp__sass_average_data_bytes_per_sector_mem_global_op_ld.ratio", "unit": "bytes/sector", "required": false},
+      "global_store_bytes_per_sector": {"name": "smsp__sass_average_data_bytes_per_sector_mem_global_op_st.ratio", "unit": "bytes/sector", "required": false},
+      "l1tex_hit_rate": {"name": "l1tex__t_sector_hit_rate.pct", "unit": "%", "required": true},
+      "l2_hit_rate": {"name": "lts__t_sector_hit_rate.pct", "unit": "%", "required": true},
+      "l2_read_sectors": {"name": "lts__t_sectors_op_read.sum", "unit": "sectors", "required": true},
+      "l2_write_sectors": {"name": "lts__t_sectors_op_write.sum", "unit": "sectors", "required": true},
+      "dram_read_bytes": {"name": "dram__bytes_read.sum", "unit": "bytes", "required": true},
+      "dram_write_bytes": {"name": "dram__bytes_write.sum", "unit": "bytes", "required": true},
+      "local_load_sectors": {"name": "l1tex__t_sectors_pipe_lsu_mem_local_op_ld.sum", "unit": "sectors", "required": true},
+      "local_store_sectors": {"name": "l1tex__t_sectors_pipe_lsu_mem_local_op_st.sum", "unit": "sectors", "required": true}
+    }
+  }
+}

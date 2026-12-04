@@ -61,7 +61,7 @@ inline void flash_attention_cpu(
     const float scale = 1.0f / sqrtf(static_cast<float>(head_dim));
     std::vector<float> scores(seq_len);
 
-    for (int bh = 0; bh < batch_size * head_num; ++bh) {
+    for (int bh = 0; bh < batch_size * head_num; ++bh) {  // batch & head
         for (int row = 0; row < seq_len; ++row) {
             float row_max = -FLT_MAX;
 

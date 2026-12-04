@@ -23,12 +23,13 @@ __global__ void flash_attention_v0(
     float* shared_q = shared_v + BLOCK_K * head_dim;
     const float scale = rsqrtf(static_cast<float>(head_dim));
 
-    for (int kv_start = 0; kv_start < seq_len; ) {
-        const int kv_rows = min(BLOCK_K, seq_len - kv_start);
+    for (int kv_start = 0; kv_start < seq_len; ) {  // KV-Outer Loop
+        const int kv_rows = min(BLOCK_K, seq_len - kv_start);  // actual rows of K/V-Tile
         const int elements = kv_rows * head_dim;
 
+        // Cooperative Loading K/V
         for (int idx = tid; idx < elements; idx += threads) {
-            const int local_row = idx / head_dim;
+            const int local_row = idx / head_dim;  // one head per block
             const int d = idx % head_dim;
             const size_t global_idx = head_offset + static_cast<size_t>(kv_start + local_row) * head_dim + d;
 
@@ -36,7 +37,7 @@ __global__ void flash_attention_v0(
             shared_v[idx] = v[global_idx];
         }
         __syncthreads();
-
+        // Cooperative Loading Q
         for (int q_start = 0; q_start < seq_len; ) {
             const int q_rows = min(BLOCK_Q, seq_len - q_start);
 
@@ -46,11 +47,12 @@ __global__ void flash_attention_v0(
             }
             __syncthreads();
 
-            if (tid < q_rows) {
+            if (tid < q_rows) {  // One Thread per Query Row
                 const int r = tid;
                 const int q_pos = q_start + r;
                 const int visible_kv_rows = causal ? min(kv_rows, q_pos - kv_start + 1) : kv_rows;
 
+                // Local Q*K^T Score
                 float scores[BLOCK_K];
                 for (int c = 0; c < visible_kv_rows; ++c) {
                     float dot = 0.0f;
@@ -61,6 +63,7 @@ __global__ void flash_attention_v0(
                 }
 
                 if (visible_kv_rows > 0) {
+                    // Tile-Level Softmax
                     float tile_m = scores[0];
                     for (int c = 1; c < visible_kv_rows; ++c) {
                         tile_m = fmaxf(tile_m, scores[c]);
@@ -69,7 +72,7 @@ __global__ void flash_attention_v0(
                     float tile_l = 0.0f;
                     for (int c = 0; c < visible_kv_rows; ++c) {
                         const float weight = expf(scores[c] - tile_m);
-                        scores[c] = weight;
+                        scores[c] = weight;  // in-place
                         tile_l += weight;
                     }
 
@@ -113,7 +116,6 @@ __global__ void flash_attention_v0(
             __syncthreads();
             q_start += q_rows;
         }
-        __syncthreads();
         kv_start += kv_rows;
     }
 }
@@ -123,11 +125,11 @@ void launch_flash_attention_v0(
     int batch_size, int head_num, int seq_len, int head_dim,
     bool causal, cudaStream_t stream
 ) {
-    constexpr int BLOCK_Q{16};
-    constexpr int BLOCK_K{32};
+    constexpr int BLOCK_Q{16};  // Q Tile
+    constexpr int BLOCK_K{32};  // K & V Tile
     constexpr int THREADS_PER_BLOCK{4 * WARP_SIZE};
 
-    const dim3 grid{static_cast<unsigned int>(batch_size * head_num)};
+    const dim3 grid{static_cast<unsigned int>(batch_size * head_num)};  // One CUDA Block per Attention Head
     const dim3 block{THREADS_PER_BLOCK};
     const size_t shared_bytes = static_cast<size_t>(2 * BLOCK_K + BLOCK_Q) * head_dim * sizeof(float);
 
