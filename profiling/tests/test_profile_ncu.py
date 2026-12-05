@@ -123,6 +123,25 @@ class ParseRawCsvTest(unittest.TestCase):
         self.replace("Kernel Name", profile_ncu.KERNELS["v1"])
         self.assertEqual(self.parse()[0]["kernel"], profile_ncu.KERNELS["v1"])
 
+    def test_v2_uses_grid_product_and_checks_both_axes(self):
+        self.workload.update(version="v2", effective_version="v2", grid_size=10)
+        self.replace("Kernel Name", profile_ncu.KERNELS["v2"])
+        self.replace("Grid Size", "(5, 2, 1)")
+        self.replace("launch__grid_size", "10")
+        self.assertEqual(self.parse()[0]["grid"], [5, 2, 1])
+        self.replace("Grid Size", "(2, 5, 1)")
+        with self.assertRaisesRegex(profile_ncu.ProfileError, "Report launch identity disagrees"):
+            self.parse()
+
+    def test_v2_fallback_reports_v1_symbol(self):
+        self.workload.update(version="v2", effective_version="v1", head_dim=63)
+        self.replace("Kernel Name", profile_ncu.KERNELS["v1"])
+        self.replace("launch__shared_mem_per_block_dynamic", "20160")
+        self.assertEqual(self.parse()[0]["kernel"], profile_ncu.KERNELS["v1"])
+        self.workload["effective_version"] = "v2"
+        with self.assertRaisesRegex(profile_ncu.ProfileError, "inconsistent effective kernel version"):
+            self.parse()
+
     def test_report_hash_must_match_manifest(self):
         with tempfile.TemporaryDirectory() as directory:
             manifest = Path(directory) / "manifest.json"

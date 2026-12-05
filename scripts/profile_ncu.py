@@ -23,6 +23,7 @@ SCHEMA_VERSION = 1
 KERNELS = {
     "v0": "_Z18flash_attention_v0ILi16ELi32EEvPKfS1_S1_PfS2_S2_iib",
     "v1": "_Z18flash_attention_v1ILi16ELi32EEvPKfS1_S1_PfS2_S2_iib",
+    "v2": "_Z18flash_attention_v2ILi64EEvPKfS1_S1_Pfib",
 }
 MODES = ("causal", "non_causal")
 DIMENSION_OPTIONS = ("batch", "heads", "seq_len", "head_dim")
@@ -94,6 +95,17 @@ def dimensions(text):
     return [count(value) for value in match.groups()]
 
 
+def effective_version(version, head_dim):
+    return "v1" if version == "v2" and head_dim != 64 else version
+
+
+def workload_grid(workload):
+    heads = workload["batch"] * workload["heads"]
+    if effective_version(workload["version"], workload["head_dim"]) == "v2":
+        return [(workload["seq_len"] + 15) // 16, heads, 1]
+    return [heads, 1, 1]
+
+
 def validate_workload(workload, requested=None):
     if not isinstance(workload, dict) or workload.get("version") not in KERNELS or workload.get("mode") not in MODES:
         raise ProfileError("Invalid executable workload identity")
@@ -101,7 +113,11 @@ def validate_workload(workload, requested=None):
         minimum = 0 if key == "warmup" else 1
         if type(workload.get(key)) is not int or workload[key] < minimum:
             raise ProfileError(f"Invalid workload field {key}")
-    if (workload["grid_size"] != workload["batch"] * workload["heads"]
+    actual = workload.get("effective_version")
+    if (workload["version"] == "v2" or actual is not None) and actual != effective_version(
+            workload["version"], workload["head_dim"]):
+        raise ProfileError("Executable reported inconsistent effective kernel version")
+    if (workload["grid_size"] != math.prod(workload_grid(workload))
             or workload["block_size"] != 128
             or not re.fullmatch(r"\d+\.\d+", workload.get("compute_capability", ""))):
         raise ProfileError("Executable reported inconsistent launch dimensions or compute capability")
@@ -167,19 +183,21 @@ def parse_raw_csv(source, preset, workload=None):
     }
     if launch["kernel"] not in KERNELS.values() or launch["block"] != [128, 1, 1]:
         raise ProfileError("Report kernel or block does not match a supported Flash Attention version")
-    if launch["grid"][0] == 0 or launch["grid"][1:] != [1, 1]:
+    if (0 in launch["grid"] or launch["grid"][2] != 1
+            or (launch["kernel"] != KERNELS["v2"] and launch["grid"][1] != 1)):
         raise ProfileError("Invalid Flash Attention grid")
     metrics = {key: read_metric(metric, fields, unit_by_name) for key, metric in preset["metrics"].items()}
-    if metrics["grid_size"]["value"] != launch["grid"][0] or metrics["block_size"]["value"] != launch["block"][0]:
+    if metrics["grid_size"]["value"] != math.prod(launch["grid"]) or metrics["block_size"]["value"] != launch["block"][0]:
         raise ProfileError("Launch size metrics disagree with CSV launch identity")
     if workload is not None:
         validate_workload(workload)
-        # Both versions store 16 Q rows and 32 rows each of K and V without padding.
+        # All versions store 16 Q rows and 32 rows each of K and V without padding.
         shared_bytes = (16 + 2 * 32) * workload["head_dim"] * 4
-        if (launch["kernel"] != KERNELS[workload["version"]]
+        actual = effective_version(workload["version"], workload["head_dim"])
+        if (launch["kernel"] != KERNELS[actual]
                 or launch["process_id"] != workload["pid"]
                 or launch["compute_capability"] != workload["compute_capability"]
-                or launch["grid"][0] != workload["grid_size"]
+                or launch["grid"] != workload_grid(workload)
                 or metrics["dynamic_shared_memory"]["value"] != shared_bytes):
             raise ProfileError("Report launch identity disagrees with the confirmed executable workload")
     return launch, metrics
@@ -301,7 +319,7 @@ def capture(args, ncu, version, run_dir, log):
             requested[key] = value
     command = [
         ncu, "--config-file", "off", "--check-exit-code", "yes",
-        "--kernel-name-base", "mangled", "--kernel-name", KERNELS[args.version],
+        "--kernel-name-base", "mangled", "--kernel-name", KERNELS[effective_version(args.version, args.head_dim or 64)],
         "--launch-skip", str(args.warmup), "--launch-count", "1",
         "--replay-mode", preset["replay_mode"], "--cache-control", preset["cache_control"],
         "--clock-control", preset["clock_control"],

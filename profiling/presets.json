@@ -11,6 +11,7 @@
       "grid_size": {"name": "launch__grid_size", "unit": "blocks", "required": true},
       "block_size": {"name": "launch__block_size", "unit": "threads", "required": true},
       "registers_per_thread": {"name": "launch__registers_per_thread", "unit": "registers/thread", "required": true},
+      "static_shared_memory": {"name": "launch__shared_mem_per_block_static", "unit": "bytes/block", "required": false},
       "dynamic_shared_memory": {"name": "launch__shared_mem_per_block_dynamic", "unit": "bytes/block", "required": true},
       "waves_per_sm": {"name": "launch__waves_per_multiprocessor", "unit": "waves/SM", "required": true},
       "sm_throughput": {"name": "sm__throughput.avg.pct_of_peak_sustained_elapsed", "unit": "%", "required": false},
@@ -35,6 +36,7 @@
       "theoretical_occupancy": {"name": "sm__maximum_warps_per_active_cycle_pct", "unit": "%", "required": false},
       "driver_shared_memory": {"name": "launch__shared_mem_per_block_driver", "unit": "bytes/block", "required": false},
       "block_limit_shared_memory": {"name": "launch__occupancy_limit_shared_mem", "unit": "blocks/SM", "required": false},
+      "block_limit_registers": {"name": "launch__occupancy_limit_registers", "unit": "blocks/SM", "required": false},
       "allocated_shared_memory": {"name": "launch__shared_mem_per_block_allocated", "unit": "bytes/block", "required": false},
       "shared_memory_config_size": {"name": "launch__shared_mem_config_size", "unit": "bytes", "required": false}
     }
@@ -42,7 +44,7 @@
   "memory": {
     "version": 1,
     "sections": ["MemoryWorkloadAnalysis", "MemoryWorkloadAnalysis_Tables", "SourceCounters"],
-    "additional_metrics": ["lts__t_sectors_op_read.sum", "lts__t_sectors_op_write.sum"],
+    "additional_metrics": ["l1tex__t_sectors.sum", "lts__t_sectors_op_read.sum", "lts__t_sectors_op_write.sum", "lts__t_sector_op_read_hit_rate.pct"],
     "metrics": {
       "shared_load_bank_conflicts": {"name": "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_ld.sum", "unit": "conflicts", "required": true},
       "shared_store_bank_conflicts": {"name": "l1tex__data_bank_conflicts_pipe_lsu_mem_shared_op_st.sum", "unit": "conflicts", "required": true},
@@ -59,6 +61,9 @@
       "global_store_bytes_per_sector": {"name": "smsp__sass_average_data_bytes_per_sector_mem_global_op_st.ratio", "unit": "bytes/sector", "required": false},
       "l1tex_hit_rate": {"name": "l1tex__t_sector_hit_rate.pct", "unit": "%", "required": true},
       "l2_hit_rate": {"name": "lts__t_sector_hit_rate.pct", "unit": "%", "required": true},
+      "l2_read_hit_rate": {"name": "lts__t_sector_op_read_hit_rate.pct", "unit": "%", "required": false},
+      "l1tex_sectors": {"name": "l1tex__t_sectors.sum", "unit": "sectors", "required": false},
+      "l2_sectors": {"name": "lts__t_sectors.sum", "unit": "sectors", "required": false},
       "l2_read_sectors": {"name": "lts__t_sectors_op_read.sum", "unit": "sectors", "required": true},
       "l2_write_sectors": {"name": "lts__t_sectors_op_write.sum", "unit": "sectors", "required": true},
       "dram_read_bytes": {"name": "dram__bytes_read.sum", "unit": "bytes", "required": true},

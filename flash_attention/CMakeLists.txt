@@ -1,8 +1,11 @@
 set(FLASH_ATTENTION_KERNELS
     flash_attention_v0.cu
     flash_attention_v1.cu
+    flash_attention_v2.cu
 )
 add_cuda_operator_standalones(test_flash_attention.cu ${FLASH_ATTENTION_KERNELS})
+target_sources(flash_attention_v2 PRIVATE flash_attention_v1.cu)
+target_compile_definitions(flash_attention_v2 PRIVATE TEST_FLASH_ATTENTION_V2)
 
 add_cuda_operator_executable(bm_flash_attention bm_flash_attention.cu ${FLASH_ATTENTION_KERNELS})
 target_compile_definitions(bm_flash_attention PRIVATE
@@ -18,7 +21,7 @@ if(BUILD_TESTING)
         endforeach()
     endfunction()
 
-    foreach(version IN ITEMS v0 v1)
+    foreach(version IN ITEMS v0 v1 v2)
         add_flash_attention_cases(${version} baseline 1 2 256 64)
         add_flash_attention_cases(${version} tail 1 2 67 64)
         add_flash_attention_cases(${version} multi_head_tail 2 3 67 64)
@@ -42,4 +45,13 @@ if(BUILD_TESTING)
     add_flash_attention_cases(v1 swizzle_one_segment 1 2 33 32)
     add_flash_attention_cases(v1 swizzle_three_segments 1 2 67 96)
     add_flash_attention_cases(v1 swizzle_fallback 1 2 67 65)
+
+    add_flash_attention_cases(v2 default_shape 4 8 1024 64)
+    add_flash_attention_cases(v2 partial_score_owners 1 2 7 64)
+    add_flash_attention_cases(v2 narrow_fallback 1 2 33 7)
+    foreach(mode IN ITEMS non_causal causal)
+        add_cuda_operator_test(flash_attention v2 constant_tile_max_${mode} flash_attention_v2
+            1 2 67 64 ${mode} default constant_tile_max)
+    endforeach()
+    add_cuda_operator_test(flash_attention v2 launch_limits flash_attention_v2 --check-launch-limits)
 endif()
