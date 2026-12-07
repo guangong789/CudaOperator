@@ -31,6 +31,8 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Configure CUDA tests
-        run: cmake -S . -B build-cuda-tests -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+        run: >-
+          cmake -S . -B build-cuda-tests -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=ON
+          -DCUDA_OPERATOR_MODULE="$TEST_MODULE"
       - name: Run the selected correctness suite
         run: bash scripts/test_module.sh "$TEST_MODULE" --version "$TEST_VERSION" build-cuda-tests

@@ -15,7 +15,7 @@
 stall 占比最高的就是 stall barrier，主要就是因为循环中有大量的 `__syncthreads()`，还有 shared mem 的频繁读写导致 MIO throttle 和 short scoreboard 也很高。
 ## Occupancy 
 ![alt text](assets/image-8.png)  
-由于该版本采用了 1024 threads 的 block，导致在当前设备上一个 SM 只能放下 $\left\lfloor \frac{1024}{1536} \right\rfloor=1$ 个 block，占有率为 $\tfrac{2}{3}$。
+由于该版本采用了 1024 threads 的 block，导致在当前设备上一个 SM 只能放下 $\left\lfloor \frac{1536}{1024} \right\rfloor=1$ 个 block，占有率为 $\tfrac{2}{3}$。
 ## Summary  
 ncu 提示硬件占有率并非最优，存在线程发散，这个是因为在 reduce 后期时一个 warp 中活跃的线程越来越少，导致了这种现象。
 # VERSION 1: Shuffle  
