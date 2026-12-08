@@ -41,11 +41,9 @@ A 矩阵中的每个元素表示第 i 个 Query 与第 j 个 Key 的点积匹配
 假设 $Q, K$ 各维度独立，且均值为 $0$、方差为 $1$：
 
 - **未缩放时**：$D$ 个独立分量相乘并累加，会使点积的方差放大为 $D$（标准差为 $\sqrt{D}$）。维度 $D$ 越大，数值波动越剧烈。
-- **除以 $\sqrt{D}$ 后**：方差被重新拉回 $1$，从而消除维度大小对注意力分数分布的影响：
+- **除以 $`\sqrt{D}`$ 后**：方差被重新拉回 $1$，从而消除维度大小对注意力分数分布的影响：
 
-  ```math
-  \mathrm{Var}\left(\frac{QK^\top}{\sqrt{D}}\right) = 1
-  ```
+  $`\displaystyle \mathrm{Var}\left(\frac{QK^\top}{\sqrt{D}}\right) = 1`$
 
 对每一行独立执行 Softmax，对于固定的 Query i，需要遍历所有 Key。不同 Row 之间不存在数学上的归一化依赖。
 
@@ -100,18 +98,14 @@ l &= l_A e^{m_A - m} + l_B e^{m_B - m}
 
 **Online Softmax 递推推导**（序列 $`x_0, x_1, x_2`$ 为例）：
 
-- **$n=0$**：$`m_0 = x_0`$，$`l_0 = e^{x_0 - m_0}`$
-- **$n=1$**：$`m_1 = \max(m_0, x_1)`$
+- **$`n=0`$**：$`m_0 = x_0`$，$`l_0 = e^{x_0 - m_0}`$
+- **$`n=1`$**：$`m_1 = \max(m_0, x_1)`$
 
-  ```math
-  l_1 = e^{x_0 - m_0 + m_0 - m_1} + e^{x_1 - m_1} = l_0 e^{m_0 - m_1} + e^{x_1 - m_1}
-  ```
+  $`\displaystyle l_1 = e^{x_0 - m_0 + m_0 - m_1} + e^{x_1 - m_1} = l_0 e^{m_0 - m_1} + e^{x_1 - m_1}`$
 
-- **$n=2$**：$`m_2 = \max(m_1, x_2)`$
+- **$`n=2`$**：$`m_2 = \max(m_1, x_2)`$
 
-  ```math
-  l_2 = \left(e^{x_0 - m_1} + e^{x_1 - m_1}\right)e^{m_1 - m_2} + e^{x_2 - m_2} = l_1 e^{m_1 - m_2} + e^{x_2 - m_2}
-  ```
+  $`\displaystyle l_2 = \left(e^{x_0 - m_1} + e^{x_1 - m_1}\right)e^{m_1 - m_2} + e^{x_2 - m_2} = l_1 e^{m_1 - m_2} + e^{x_2 - m_2}`$
 
 推广到第 $n$ 步的通用递推公式（其中 $`m_n = \max(m_{n-1}, x_n)`$）：
 
@@ -336,9 +330,7 @@ Subwarp 是软件层面的逻辑协作单元，不是独立的硬件调度单元
 
 1. 局部点积：组内第 $l$ 个 Lane 仅负责计算满足 $d \bmod G = l$ 的维度分片：
 
-   ```math
-   a_l = \sum_{\substack{0 \leq d < D \\ d \bmod G = l}} q_d k_d
-   ```
+   $`\displaystyle a_l = \sum_{\substack{0 \leq d < D \\ d \bmod G = l}} q_d k_d`$
 
 2. 蝶形全归约：由于 $G$ 为 2 的整数次幂，各 Lane 通过 XOR Shuffle 依次与距离为 $G/2, G/4, \ldots, 1$ 的目标 Lane 交换数据。每轮通信使各 Lane 持有的聚合信息量翻倍，仅需 $`\log_2 G`$ 轮即可完成全归约，使组内所有 Lane 均获得完整的点积结果 $`s = \sum_{l=0}^{G-1} a_l`$，从而各自独立推进后续的 Online Softmax 与缩放计算。
 
@@ -655,15 +647,11 @@ g = c \bmod G, \qquad k = \left\lfloor \frac{c}{G} \right\rfloor
 
 1. 全局最大值归约：各 Lane 先在本地集合 $`C_g`$ 内求局部最大值，再通过组内 All-Reduce 合并得到整个 Tile 的最大值 $`m_T`$，进而更新统一指数基准 $`m' = \max(m, m_T)`$：
 
-   ```math
-   m_T = \max_{g} \max_{c \in C_g} s_c
-   ```
+   $`\displaystyle m_T = \max_{g} \max_{c \in C_g} s_c`$
 
 2. 局部权重计算与指数和归约：各 Lane 基于统一的 $m'$ 计算各自持有的未归一化权重 $`w_c = e^{s_c - m'}\ (c \in C_g)`$，随后再次通过组内 All-Reduce 汇总整个 Tile 的指数和增量 $\Delta l$：
 
-   ```math
-   \Delta l = \sum_{g=0}^{G-1} \sum_{c \in C_g} e^{s_c - m'}
-   ```
+   $`\displaystyle \Delta l = \sum_{g=0}^{G-1} \sum_{c \in C_g} e^{s_c - m'}`$
 
 上述两次归约均直接通过 Warp Shuffle All-Reduce 完成，全程无需在任何 Lane 中重建完整的 Score Array。结合 Persistent Online Softmax 状态更新规则，即可得到新的归一化分母 $l' = \alpha l + \Delta l$。
 
