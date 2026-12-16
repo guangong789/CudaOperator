@@ -90,6 +90,23 @@ cmake -S . -B "$d" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCUDA_OPERATOR_MODULE=fl
 cmake --build "$d" --target bm_flash_attention
 ```
 
+## Decoder-only Transformer（M07.1）
+
+[DecoderModel](integrations/inference/model.py) 实现完整的 Llama 风格前向计算。默认由 Token Embedding、4 层 Pre-RMSNorm Decoder（因果 MHA、RoPE、SwiGLU 和残差连接）、Final RMSNorm 和共享 Embedding 权重的 LM Head 组成。`last_token_only=True` 在 LM Head 前选取最后一个位置。
+
+模型随机初始化并冻结参数，仅支持 FP32、无状态、等长无填充的整段前向计算。验证范围限于计算结构与数值语义，不评估语言生成质量，也不提供 KV Cache、生成循环或完整推理运行时。
+
+[三种 Attention 后端](integrations/inference/backends.py) 由调用者显式指定。`ReferenceAttention` 使用显式矩阵运算，`SDPAAttention` 调用 PyTorch SDPA，两者均支持 CPU 和 CUDA。`NativeAttention` 要求 CUDA 和 `head_dim=64`，首次调用时通过上述扩展加载 Flash Attention V2。
+
+[模型验证](integrations/inference/validate_model.py) 使用相同权重的独立 CPU FP64 实现核对完整及末位 logits，并检查因果前缀不变性。使用上述 PyTorch 环境，在仓库根目录运行以下命令。CPU 验证无需加载 CUDA 扩展，将 `device=cpu` 改为 `device=cuda` 后再运行一次可覆盖 Native 后端。
+
+```bash
+device=cpu
+.venv/bin/python -B -m integrations.inference.validate_primitives --device "$device"
+.venv/bin/python -B -m integrations.inference.validate_attention --device "$device"
+.venv/bin/python -B -m integrations.inference.validate_model --device "$device"
+```
+
 ## 验证
 
 完成构建后，在有兼容 NVIDIA GPU 的机器上运行四个模块的 CPU 对拍。
