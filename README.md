@@ -94,7 +94,7 @@ cmake --build "$d" --target bm_flash_attention
 
 [DecoderModel](integrations/inference/model.py) 实现完整的 Llama 风格前向计算。默认由 Token Embedding、4 层 Pre-RMSNorm Decoder（因果 MHA、RoPE、SwiGLU 和残差连接）、Final RMSNorm 和共享 Embedding 权重的 LM Head 组成。`last_token_only=True` 在 LM Head 前选取最后一个位置。
 
-模型随机初始化并冻结参数，仅支持 FP32、无状态、等长无填充的整段前向计算。验证范围限于计算结构与数值语义，不评估语言生成质量，也不提供 KV Cache、生成循环或完整推理运行时。
+模型随机初始化并冻结参数，仅支持 FP32 前向计算。模型持有权重，`forward()` 对等长无填充的输入做完整历史重算，作为增量推理的对照。请求状态由外部管理。随机权重用于验证计算和状态语义，生成结果不代表语言生成质量。
 
 [三种 Attention 后端](integrations/inference/backends.py) 由调用者显式指定。`ReferenceAttention` 使用显式矩阵运算，`SDPAAttention` 调用 PyTorch SDPA，两者均支持 CPU 和 CUDA。`NativeAttention` 要求 CUDA 和 `head_dim=64`，首次调用时通过上述扩展加载 Flash Attention V2。
 
@@ -105,6 +105,46 @@ device=cpu
 .venv/bin/python -B -m integrations.inference.validate_primitives --device "$device"
 .venv/bin/python -B -m integrations.inference.validate_attention --device "$device"
 .venv/bin/python -B -m integrations.inference.validate_model --device "$device"
+```
+
+## 有状态推理（M07.2）
+
+[InferenceEngine](integrations/inference/engine.py) 固定使用一个模型，每次正预算的 `generate()` 创建独立请求，按对象身份检查归属。每个 Engine 一次只执行一个请求。调用期间保持权重、RoPE 表和设备不变，不做权重版本跟踪。请求的所有操作在创建它的主机线程和同一 CUDA Stream 上顺序提交。
+
+- [RequestState](integrations/inference/runtime.py) 持有已提交长度和一次性分配的连续 FP32 KV，布局为 `[L,2,1,H,Capacity,D]`。每层写入旋转后的 K 和原始 V，所有层共用同一追加区间。
+- `prefix()` 只返回已提交历史。当前层写入后，`visible_storage()` 允许后端在本次追加内读取完整存储的前 `kv_len` 项。借用视图只供读取。全部层、最终归一化和 LM Head 成功提交后统一推进长度。已知可恢复的主机异常中止追加，未知执行异常终止请求。逻辑提交不等待 GPU 完成。
+- [forward_cached()](integrations/inference/model.py) 使用 PyTorch SDPA。Prefill 处理完整 Prompt，启用因果掩码。Decode 仅投影一个新 Token，它可见全部有效 K/V，关闭因果掩码。当前仅支持单请求、B=1、MHA 和 Greedy，尚未实现自研 Native Cached Attention、分块 Prefill 或调度。
+
+在仓库根目录使用上述 PyTorch 环境运行以下示例。
+
+```bash
+.venv/bin/python -B - <<'PY'
+import torch
+from integrations.inference.backends import SDPAAttention
+from integrations.inference.config import ModelConfig
+from integrations.inference.engine import InferenceEngine
+from integrations.inference.model import DecoderModel
+
+torch.manual_seed(2026)
+device = "cpu"
+engine = InferenceEngine(DecoderModel(ModelConfig(), SDPAAttention()).to(device).eval())
+prompt = torch.tensor([[13, 84, 155]], device=device)
+print(engine.generate(prompt, max_new_tokens=4, eos_token_id=2, capacity=6))
+PY
+```
+
+`generated_token_ids` 只包含新生成的 ID，包含触发停止的 EOS。每步对末位 logits 取 argmax，选出的 Token 在下一次 Decode 才写入 KV。实际生成 `g ≥ 1` 个 Token 时，执行 1 次 Prefill 和 `g - 1` 次 Decode，最终提交长度为 `P + g - 1`。EOS 立即停止，其他正常结束返回 `MAX_NEW_TOKENS`。Token ID 检查和读取 argmax 结果会引入 CUDA 主机同步。
+
+Prompt 长度为 `P`，正预算为 `G` 时，默认容量为 `P + G - 1`。显式容量必须覆盖完整预算且不超过模型位置上限，超限直接拒绝。默认配置最多处理 2048 个位置，含最后一个待输入 Token 的总序列可达 2049。零预算校验输入后返回空结果和已提交长度 0，不分配缓存或执行 Prefill。
+
+在仓库根目录运行以下回归命令。只验证 CPU 时将 `cpu cuda` 改为 `cpu`。
+
+```bash
+for device in cpu cuda; do
+    for suite in primitives attention model runtime cached engine; do
+        .venv/bin/python -B -m "integrations.inference.validate_${suite}" --device "$device"
+    done
+done
 ```
 
 ## 验证

@@ -46,7 +46,7 @@ class RotaryEmbedding(nn.Module):
         return torch.cat((first * cos - second * sin, second * cos + first * sin), dim=-1)
 
     def forward(self, q: torch.Tensor, k: torch.Tensor,
-                position_ids: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+                position_ids: torch.Tensor | range) -> tuple[torch.Tensor, torch.Tensor]:
         cfg = self.config
         if q.ndim != 4 or k.ndim != 4:
             raise ValueError("Q and K must have rank 4")
@@ -55,7 +55,17 @@ class RotaryEmbedding(nn.Module):
             raise ValueError("Expected matching nonempty B,N and configured Q/K head counts")
         _check_features(q, cfg.head_dim)
         _check_features(k, cfg.head_dim)
-        if not (q.device == k.device == position_ids.device == self.cos.device):
+        if not (q.device == k.device == self.cos.device):
+            raise ValueError("Q, K and RoPE buffers must share a device")
+        if isinstance(position_ids, range):
+            # A contiguous append uses host bounds and borrowed rows, no CUDA scalar read.
+            start, stop = position_ids.start, position_ids.stop
+            if (position_ids.step != 1 or stop - start != n or start < 0
+                    or stop > cfg.max_position_embeddings):
+                raise ValueError("Invalid contiguous position range")
+            cos, sin = self.cos[start:stop], self.sin[start:stop]
+            return self._rotate(q, cos, sin), self._rotate(k, cos, sin)
+        if position_ids.device != q.device:
             raise ValueError("Q, K, positions and RoPE buffers must share a device")
         if position_ids.dtype not in (torch.int32, torch.int64):
             raise TypeError("Position IDs must be int32 or int64")
