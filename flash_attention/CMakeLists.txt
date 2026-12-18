@@ -55,3 +55,26 @@ if(BUILD_TESTING)
     endforeach()
     add_cuda_operator_test(flash_attention v2 launch_limits flash_attention_v2 --check-launch-limits)
 endif()
+
+add_cuda_operator_executable(flash_attention_cached
+    test_flash_attention_cached.cu flash_attention_cached.cu)
+target_compile_options(flash_attention_cached PRIVATE
+    $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-Xptxas=-v>
+)
+if(BUILD_TESTING)
+    foreach(mode IN ITEMS cpu invalid)
+        add_test(NAME flash_attention.cached.${mode} COMMAND flash_attention_cached --${mode})
+        set_tests_properties(flash_attention.cached.${mode} PROPERTIES LABELS "flash_attention.cached")
+    endforeach()
+    add_cuda_operator_test(flash_attention cached gpu flash_attention_cached --gpu)
+endif()
+
+foreach(target IN ITEMS test_flash_attention_decode benchmark_flash_attention_decode)
+    add_cuda_operator_executable(${target} ${target}.cu
+        flash_attention_decode.cu flash_attention_cached.cu)
+    target_compile_options(${target} PRIVATE
+        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-Xptxas=-v>)
+endforeach()
+if(BUILD_TESTING)
+    add_cuda_operator_test(flash_attention decode correctness test_flash_attention_decode)
+endif()
