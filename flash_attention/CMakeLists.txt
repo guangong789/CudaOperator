@@ -78,3 +78,13 @@ endforeach()
 if(BUILD_TESTING)
     add_cuda_operator_test(flash_attention decode correctness test_flash_attention_decode)
 endif()
+
+foreach(target IN ITEMS test_flash_attention_splitkv benchmark_flash_attention_splitkv)
+    add_cuda_operator_executable(${target} ${target}.cu
+        flash_attention_splitkv.cu flash_attention_decode.cu flash_attention_cached.cu)
+    target_compile_options(${target} PRIVATE
+        $<$<AND:$<CONFIG:Release>,$<COMPILE_LANGUAGE:CUDA>>:-Xptxas=-v>)
+endforeach()
+if(BUILD_TESTING)
+    add_cuda_operator_test(flash_attention splitkv correctness test_flash_attention_splitkv)
+endif()
