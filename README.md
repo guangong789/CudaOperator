@@ -65,9 +65,9 @@ cmake --build out/build-fa --target bm_flash_attention
 
 Benchmark 默认使用 `head_dim=64`。v2 针对这一维度特化，其他受支持的维度回退到 v1。数学推导、执行模型和性能对照见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
 
-### PyTorch 集成（M03–M06）
+### PyTorch 集成（M03–M06、M07.3-D1）
 
-[PyTorch Extension](integrations/pytorch/) 仅支持同形、同卡、连续的 FP32 `[B,H,N,64]` 输入和无梯度 forward。已验证环境为 WSL2 Ubuntu 22.04、RTX 3060 Laptop、Python 3.10、PyTorch 2.6.0+cu124、CUDA Toolkit 12.4、G++ 13 和 Ninja。需有可用的 NVIDIA 驱动、Python 开发头文件、`venv`，且 `nvcc`、`c++`、`ninja` 在 PATH 中。[加载器](integrations/pytorch/load_extension.py) 固定目标架构为 SM86，使用 Ninja JIT 独立构建，无需先运行 CMake。
+[PyTorch Extension](integrations/pytorch/) 的 Square Attention 接受同形、同卡、连续的 FP32 `[B,H,N,64]` 输入，仅支持无梯度 forward。已验证环境为 WSL2 Ubuntu 22.04、RTX 3060 Laptop、Python 3.10、PyTorch 2.6.0+cu124、CUDA Toolkit 12.4、G++ 13 和 Ninja。需有可用的 NVIDIA 驱动、Python 开发头文件、`venv`，且 `nvcc`、`c++`、`ninja` 在 PATH 中。[加载器](integrations/pytorch/load_extension.py) 固定目标架构为 SM86，使用 Ninja JIT 独立构建，无需先运行 CMake。
 
 在仓库根目录运行。前两行仅用于首次创建环境，已有对应环境时直接运行验证脚本。
 
@@ -80,6 +80,20 @@ python3.10 -m venv .venv
 ```
 
 首个脚本编译并验证 Direct Binding、Dispatcher 和非默认 Stream。后两个脚本分别检查数值正确性和 Fake Tensor、FX、Eager、Inductor 及动态形状。扩展与验证结果写入 `out/integrations/pytorch/`。编译验证依赖该版本 PyTorch 的内部接口及 Triton。
+
+**Native Cached Attention** 已通过 Eager Dispatcher 暴露 `torch.ops.cudaoperator` 下的 `cached_prefill`、`cached_decode` 和 `split_kv_decode`。三者使用 B=1、FP32、MHA、D=64，接收完整连续 K/V Cache 和有效长度。Split-KV 还要求调用者提供独立 Workspace。DecoderModel 的 Cached 路径仍使用 SDPA。
+
+```bash
+# 常规 Eager 回归与固定地址 CUDA Graph 验证
+.venv/bin/python -B -m integrations.pytorch.validate_cached_ops
+.venv/bin/python -B -m integrations.pytorch.cached_graph_validation
+
+# 分别运行 Compiler 兼容性诊断和纯 PyTorch 最小复现
+.venv/bin/python -B -m integrations.pytorch.cached_compiler_validation
+.venv/bin/python -I -B integrations/pytorch/reproducers/inductor_snapshot_alias.py
+```
+
+**已知限制**　在上述环境中，后两条命令会因 Inductor 返回的快照与 Workspace 共享存储而以非零状态退出。最小复现无需项目扩展。详见[实验记录](integrations/EXPERIMENTS.md)第 6、7 节。
 
 可选的 Benchmark 需要 `nvidia-smi`，Host 测试还读取 Linux 的 `/proc/cpuinfo`。`device_benchmark.py` 另需在固定目录构建 Native 基线并导出编译命令。
 
@@ -113,7 +127,7 @@ device=cpu
 
 - [RequestState](integrations/inference/runtime.py) 持有已提交长度和一次性分配的连续 FP32 KV，布局为 `[L,2,1,H,Capacity,D]`。每层写入旋转后的 K 和原始 V，所有层共用同一追加区间。
 - `prefix()` 只返回已提交历史。当前层写入后，`visible_storage()` 允许后端在本次追加内读取完整存储的前 `kv_len` 项。借用视图只供读取。全部层、最终归一化和 LM Head 成功提交后统一推进长度。已知可恢复的主机异常中止追加，未知执行异常终止请求。逻辑提交不等待 GPU 完成。
-- [forward_cached()](integrations/inference/model.py) 使用 PyTorch SDPA。Prefill 处理完整 Prompt，启用因果掩码。Decode 仅投影一个新 Token，它可见全部有效 K/V，关闭因果掩码。当前仅支持单请求、B=1、MHA 和 Greedy，尚未实现自研 Native Cached Attention、分块 Prefill 或调度。
+- [forward_cached()](integrations/inference/model.py) 使用 PyTorch SDPA。Prefill 处理完整 Prompt，启用因果掩码。Decode 仅投影一个新 Token，它可见全部有效 K/V，关闭因果掩码。当前仅支持单请求、B=1、MHA 和 Greedy，尚未接入 Native Cached 算子，也不支持分块 Prefill 或调度。
 
 在仓库根目录使用上述 PyTorch 环境运行以下示例。
 

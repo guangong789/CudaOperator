@@ -1,12 +1,13 @@
 # Integration 实验记录
 
-覆盖 M03–M07.3-C3。当前有三个测量边界，读数不能跨边界直接比较。
+覆盖 M03–M07.3-D1。各组实验的测量边界不同，读数不能跨边界直接比较。
 
 | 对象 | 实验回答的问题 | 执行路径 |
 |---|---|---|
 | Square Attention | Python 接入、编译与 SDPA 对照 | Direct Binding 和 Dispatcher 共用 ATen Adapter 与原有 Flash Attention V2 |
 | Decoder Runtime | 缓存和逐步生成能否复现完整历史重算 | Full 支持 Reference、SDPA、Native，Cached 使用 PyTorch SDPA |
-| Native Cached Attention | 单 Token Decode 的线程映射和 Register Tiling 有何影响 | 独立 CUDA 可执行文件，尚未接入 PyTorch Runtime |
+| Native Cached Attention | 单 Warp 与 Split-KV 如何随 KV 长度扩展 | 独立 CUDA 可执行文件 |
+| Cached Dispatcher | 编译、复用和 Replay 如何影响 Workspace 与快照 | 接入 PyTorch Operator，DecoderModel 仍使用 SDPA Cached |
 
 文中的 `out/` 路径是本地证据索引，原始产物不纳入 Git。表中时间均为实测中位数，单位 μs。CUDA Event 覆盖 Stream 上的计时间隔，可能包含提交空隙和调度成本。资源上限、数学推导和性能假设单独标明。
 
@@ -178,7 +179,92 @@ L=1 时 V1 略快于 V2，L=2048 时 V1 慢于 Baseline。后者在普通 Launch
 
 本节证据位于 `out/m073c23/`。正确性见 `correctness.log` 和 `{memcheck,racecheck,synccheck}.log`，计时见 `benchmark.log`、`raw.csv` 和 `summary.csv`。按 `mode` 区分 graph 与 launcher，按 `path` 区分 C1-V2、partial、merge 和 complete。
 
-## 6. 工程发现与待验证问题
+## 6. PyTorch Cached Operators（M07.3-D1）
+
+### 6.1 Eager Dispatcher 与完整 KV Storage（D1.1/D1.2）
+
+[Dispatcher](pytorch/registration.cpp) 与 Square 共用一个 Extension。[Adapter](pytorch/cached_attention_adapter.cpp) 接收同卡、连续的 FP32 Q `[1,H,T,64]` 和完整 K/V `[1,H,Capacity,64]`。直接传 View 的 `data_ptr()`、有效长度 L 和物理 Capacity，不打包前缀。输出独立分配，Q/K/V 只读。下表为 [CPU FP64 对照](pytorch/validate_cached_ops.py)，固定 seed 2026，H=1、4、8，L 覆盖 1–2048 的代表性边界。
+
+| Operator | Native 路径 | 检查数 | Max Abs | Mean Abs |
+|---|---|---:|---:|---:|
+| `cached_prefill` | T=L，完整因果 Prefill | 37 | 5.89e-7 | 2.31e-8 |
+| `cached_decode` | T=1，C1-V2，全部有效 KV 可见 | 37 | 2.11e-7 | 1.99e-8 |
+| `split_kv_decode` | T=1，S=2…32，Partial + Merge | 95 | 3.97e-7 | 1.81e-8 |
+
+169 次对照均无超差元素、NaN 或 Inf，46 项非法输入均被拒绝，随后合法调用成功。
+
+- **布局实测**　Case 42 的 H=4、L=31、Capacity=2048。K/V 来自同一层 Storage，元素偏移 1048576 和 1572864，区间相邻且不重叠。Q 的 Shape 为 `[1,4,1,64]`，Stride 为 `[768,64,768,1]`，偏移 256。合法 Singleton Stride 得到接受，输出 Stride 为 `[256,64,64,1]`。无效尾部改填 ±10000，结果不变。
+- **复用实测**　调用者提供独立的一维 Workspace，按 View 的 `numel` 校验 `H × S × 66`，不借用底层额外容量。非默认当前 Stream 上按 S=32→8→2→16→32 复用，再依次处理四层。9 次指针不变，首尾相同输入结果一致，前后各 33 个 Canary 和各次使用范围外的尾部未改写。跨 Stream 依赖由调用者负责。
+- **版本修正**　仅 Workspace 标注 `Tensor(a!)`。裸指针写入已发生时，单靠 Schema 的普通 Tensor 版本仍为 0。Adapter 在检查后、Launch 前显式调用一次 `bump_version`，普通 Workspace 在 enable_grad、no_grad 和 inference_mode 下均从 0 到 1，Q/K/V 版本不变。Inference Tensor 没有可读版本，模式外写入被拒绝。
+
+本节及第 7 节证据以 `out/integrations/pytorch/` 为根。见 `m073d1/{before,after,cached2}.log` 和 `m073d1/final/cached_ops/20261220T090448915791Z/results.json`。
+
+### 6.2 Compiler、Workspace 复制与版本（D1.3）
+
+[Fake 注册](pytorch/fake_registration.py) 先加载 Extension，按元数据检查尺寸并创建独立连续输出。三个算子与 Eager 输出元数据一致，拒绝 17 项非法元数据。每个算子的 opcheck 四项均返回 SUCCESS。该版本在输入均无梯度时跳过实际 Autograd Registration 检查，未验证训练能力。
+
+[固定图验证](pytorch/cached_compiler_validation.py) 使用 H=4、L=33、Capacity=2048。Prefill、Decode 和四种 Split-KV 图分别执行首次、预热和三次稳态调用。双调用图每次比较两个输出。五条路径共 175 个 Attention 输出通过 CPU FP64 对照，最大绝对误差 4.54e-7 以内。额外返回 `w[:64].clone()` 的 Case B 在 Inductor 下丢失快照独立性，详见第 7 节。
+
+| 路径 | Attention 数值 | Case B 快照 | 普通 Workspace 每图版本增量，单次 / 双次 |
+|---|---|---|---|
+| Dispatcher Eager | 通过 | 通过 | +1 / +2 |
+| FX Inspection | 通过 | 通过 | +1 / +2 |
+| Compile Eager | 通过 | 通过 | +1 / +2 |
+| AOT Eager | 通过 | 通过 | +2 / +2 |
+| Inductor | 通过 | **失败** | +2 / +3 |
+
+**图与运行时证据**　AOT 图出现 `auto_functionalized_v2` 和末尾的 `copy_`。独立 Profiler 调用记录了 Dispatcher 实际收到的 Storage 地址。下表按同一次调用的原始地址 → 各算子地址列出，地址仅供组内比较。
+
+| 路径 | 单次 S=32 | 连续两次 S=8 |
+|---|---|---|
+| AOT Eager | 21508392960 → 21508461568 | 21508395008 → 21508431872、21508466688 |
+| Inductor | 21508392960 → 21508392960 | 21508395008 → 21508395008、21508395008 |
+
+AOT Eager 每次算子调用都复制完整 33 KiB Workspace，即使实际 S=2 也如此。最后一次结果写回原输入。按每次复制各读写一次推算，单调用图额外逻辑读写 132 KiB，双调用图 198 KiB，实际 DRAM 流量未知。Inductor 经 Reinplacing 后，生成代码直接传原始 Workspace，未观察到对应临时分配或 Copy-back。结合 AOT Runtime Wrapper 的版本更新、临时 Tensor 写回和 Adapter 的显式递增，可解释表中的版本差异。版本增量不宜用作 Kernel 执行计数。
+
+**形状与整数**　Inspection Backend 依次输入 `(L,S,Capacity)` 为 (33,8,2048)、(34,8,2048)、(34,2,2048)、(34,2,512)，最后回到首组。静态累计捕获 1、2、3、4、4 次，dynamic=True 为 1、2、3、3、3 次。后者复用了 Capacity 变化的图，Python 整数 L 和 S 仍触发等值 Guard 失效。
+
+### 6.3 Raw CUDA Graph 的 Host 与 Device 状态
+
+[独立 Graph 验证](pytorch/cached_graph_validation.py) 在 Side Stream 捕获原始 Eager 调用，每次 Replay 更新固定地址内的 Q/K/V，未重新初始化 Workspace。三个算子各 10 次 Replay 均通过 FP64 对照。
+
+| Split-KV，S=8 | 初始 | 预热三次后 | Capture 前 | Capture 后 | Replay 1 | Replay 2 | Replay 10 |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| Workspace Version | 0 | 3 | 3 | 4 | 4 | 4 | 4 |
+| 相对上次观察改变的有效元素 | — | — | — | 0 | 2112 | 2112 | 2112 |
+
+每次 Replay 的 2112 个有效元素均与独立 Eager 结果一致，6336 个尾部元素未变。Capture 执行 Host Adapter 并推进版本，Replay 执行捕获的 GPU 工作，未重放 Host 端 `bump_version()`。依赖版本检测 Scratch 更新可能漏掉真实写入。
+
+证据见 `m073d13/compiler2.log`、`m073d13/cached_compiler/20261220T110913768828Z/` 的结果和生成代码，以及 `m073d13/cached_graph/20261220T110830587734Z/results.json`。
+
+## 7. Snapshot Aliasing 最小复现（M07.3-D1.3-X）
+
+**已知限制**　在本机 PyTorch 2.6.0+cu124、SM86 上可稳定复现潜在的 Inductor Compiler Correctness 问题。D1.3 中 Split-KV 后返回的显式快照与 Workspace 共享 Storage。为隔离项目代码，以下四组均使用普通 FP32 Tensor、8448 元素 Workspace、64 元素快照。每条路径调用五次，编译均用固定形状和 fullgraph=True。
+
+| 快照前的操作 | Eager | Compile Eager | AOT Eager | Inductor |
+|---|---|---|---|---|
+| 无写入 | 通过 | 通过 | 通过 | 通过 |
+| 内置 `w.add_(1)` | 通过 | 通过 | 通过 | 通过 |
+| Python Mutable Custom Op，内部 `w.add_(x)` | 通过 | 通过 | 通过 | **别名失败** |
+| 原始 Split-KV | 通过 | 通过 | 通过 | **别名失败** |
+
+**实测**　80 次即时数值均正确。失败路径中，后续四次写入均改变旧快照。图外覆盖 Workspace 后，快照偏离独立 CPU 副本，反向修改快照也会改写 Workspace。切片改为 `w[16:80]` 时两个指针相差 64 字节，仍共享 Storage。加 `detach()` 也未恢复独立性。
+
+[纯 PyTorch 最小程序](pytorch/reproducers/inductor_snapshot_alias.py) 只注册一个无返回值、内部执行 `w.add_(1)` 的 Mutable Custom Op，调用后直接返回 `w.clone()`。无需 Slice、项目扩展或显式版本处理。将原始 w 从 1 覆盖为 99 后，Eager 快照仍为 1，Inductor 快照变为 99。
+
+**中间图与生成代码**　以下顺序来自本地 PyTorch 的逐 Pass 记录。
+
+1. AOT Functionalization 产生临时 Workspace，另有用户显式要求的 Snapshot Clone。Joint Graph 的 `remove_noop_ops` 首次移除后者，此时临时 Storage 仍独立。
+2. `reinplace_inplaceable_ops` 将 `only_clone_these_tensors` 设为 `[]`。随后 `decompose_auto_functionalized` 直接使用原始 Workspace，图中已出现 `return (arg0_1,)`。最终执行没有补回独立复制。
+3. 原始 Split-KV 生成代码从输入 `arg0_1` 返回切片 View。成功的内置加法路径也使用 `reinterpret_tensor`，但来自新分配的 `buf0`。应检查输出 Storage 来源，单凭 Clone 节点消失无法判断正确性。
+
+**隔离实验与解释**　两个独立进程分别保留用户 Snapshot Clone、保留 Functionalization 的内部 Base Clone。前者在原地写入后复制输出，后者写临时 Workspace 再回写，二者均恢复独立性。证据支持两阶段优化交互导致别名变化，尚未确定唯一责任 Pass、其他版本影响范围或上游修复状态。
+
+**工程边界**　需要历史快照时，在编译函数外、下一次写入前立即 Clone 已实测有效。当前 Split-KV 接口仅返回独立 Attention Output，内部 Scratch 的已测用法未受此快照问题影响。尚未验证完整模型编译。
+
+证据见 `m073d13x/` 下的 `matrix/results.json`、`variants.log`、`repro.log` 和 `passes/{observe,keep_snapshot,keep_base}/`。临时 Pass 干预仅用于定位，独立复现程序不修改 Compiler。
+
+## 8. 工程发现与待验证问题
 
 | 已有证据 | 尚待验证 |
 |---|---|
@@ -187,9 +273,25 @@ L=1 时 V1 略快于 V2，L=2048 时 V1 慢于 Baseline。后者在普通 Launch
 | 固定 H=4、L=2048，S=8 已提供 32 个 Partial CTA，继续增至 S=32 时 Graph 完整耗时从 35.82 降至 17.44 | 更多可调度 Warp 和更短的分区依赖链可能有帮助，尚未测量实际 TLP、MLP 或 SM 分布 |
 | H=4 时有效 KV 在 L=1536 达到 3 MiB。C2/C3 同轮 C1-V2 在 L=1280、1408、1536 的 Graph 时间为 101.15、130.81、164.93 | 增长在理论容量边界前已出现。重复访问同一工作集且未测硬件计数器，无法确定缓存效应的贡献 |
 
-## 7. 复现入口
+## 9. 复现入口
 
-从仓库根目录执行，使用已配置的 CUDA 与 PyTorch 环境。保留原始数据时建议在独立工作副本中运行，部分 Python 脚本使用固定输出目录。
+从仓库根目录执行，使用已配置的 CUDA 与 PyTorch 环境。为避免覆盖已有记录，先给 Extension 和验证结果指定独立目录。
+
+```bash
+mkdir -p out/integrations/pytorch
+export CUDAOPERATOR_BUILD_DIR="$(mktemp -d "$PWD/out/integrations/pytorch/repro.XXXXXXXX")"
+.venv/bin/python -B -m integrations.pytorch.validate_cached_ops
+.venv/bin/python -B -m integrations.pytorch.cached_graph_validation
+```
+
+以下两条诊断命令分别运行。当前环境中，兼容性验证完成各组后报告 `inductor.B: snapshot alias`，独立复现触发 `AssertionError`，均退出 1。请核对具体失败项，其他报错不能视为成功复现。
+
+```bash
+.venv/bin/python -B -m integrations.pytorch.cached_compiler_validation
+.venv/bin/python -I -B integrations/pytorch/reproducers/inductor_snapshot_alias.py
+```
+
+Square、模型与独立 Native 实验沿用以下入口。
 
 ```bash
 .venv/bin/python integrations/pytorch/verify.py

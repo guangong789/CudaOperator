@@ -40,3 +40,51 @@ def flash_attention_fake(q, k, v, causal):
 load_extension()
 if not torch._C._dispatch_has_kernel_for_dispatch_key("cudaoperator::flash_attention", "Meta"):
     torch.library.register_fake("cudaoperator::flash_attention")(flash_attention_fake)
+
+
+def _cached(q, k, v, length, *, prefill=False, workspace=None, splits=None):
+    for x in (q, k, v) if workspace is None else (q, k, v, workspace):
+        torch._check(x.is_cuda and x.device == q.device)
+        torch._check(x.layout == torch.strided and x.dtype == torch.float32)
+        torch._check(not x.requires_grad and not x.is_neg())
+        torch._check(x.is_contiguous())
+    torch._check(q.ndim == k.ndim == v.ndim == 4)
+    heads, capacity = q.size(1), k.size(2)
+    torch._check(heads > 0)
+    torch._check(heads <= (65535 if prefill or workspace is not None else INT_MAX))
+    torch._check(length > 0)
+    torch._check(length <= capacity)
+    torch._check(capacity <= INT_MAX)
+    for x in (q, k, v):
+        torch._check(x.size(0) == 1)
+        torch._check(x.size(1) == heads)
+        torch._check(x.size(3) == 64)
+    torch._check(v.size(2) == capacity)
+    torch._check(q.size(2) == (length if prefill else 1))
+    if workspace is not None:
+        torch._check(workspace.ndim == 1)
+        torch._check(splits >= 2)
+        torch._check(splits <= 32)
+        torch._check(workspace.numel() >= heads * splits * 66)
+    # The adapter allocates canonical contiguous output even for singleton strides.
+    return q.new_empty(q.shape)
+
+
+def cached_prefill_fake(q, k_cache, v_cache, kv_len):
+    return _cached(q, k_cache, v_cache, kv_len, prefill=True)
+
+
+def cached_decode_fake(q, k_cache, v_cache, kv_len):
+    return _cached(q, k_cache, v_cache, kv_len)
+
+
+def split_kv_decode_fake(q, k_cache, v_cache, workspace, kv_len, num_splits):
+    return _cached(q, k_cache, v_cache, kv_len, workspace=workspace, splits=num_splits)
+
+
+for name, impl in (("cached_prefill", cached_prefill_fake),
+                   ("cached_decode", cached_decode_fake),
+                   ("split_kv_decode", split_kv_decode_fake)):
+    op = "cudaoperator::" + name
+    if not torch._C._dispatch_has_kernel_for_dispatch_key(op, "Meta"):
+        torch.library.register_fake(op)(impl)

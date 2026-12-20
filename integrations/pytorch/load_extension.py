@@ -6,7 +6,7 @@ from torch.utils.cpp_extension import load
 
 ROOT = Path(__file__).resolve().parents[2]
 INTEGRATION = ROOT / "integrations" / "pytorch"
-BUILD = ROOT / "out" / "integrations" / "pytorch"
+BUILD = Path(os.environ.get("CUDAOPERATOR_BUILD_DIR", ROOT / "out" / "integrations" / "pytorch")).resolve()
 
 
 @cache
@@ -22,8 +22,12 @@ def load_extension():
             str(INTEGRATION / "binding.cpp"),
             str(INTEGRATION / "flash_attention_adapter.cpp"),
             str(INTEGRATION / "registration.cpp"),
+            str(INTEGRATION / "cached_attention_adapter.cpp"),
             str(ROOT / "flash_attention" / "flash_attention_v1.cu"),
             str(ROOT / "flash_attention" / "flash_attention_v2.cu"),
+            str(ROOT / "flash_attention" / "flash_attention_cached.cu"),
+            str(ROOT / "flash_attention" / "flash_attention_decode.cu"),
+            str(ROOT / "flash_attention" / "flash_attention_splitkv.cu"),
         ],
         extra_include_paths=[
             str(ROOT / "flash_attention"),
