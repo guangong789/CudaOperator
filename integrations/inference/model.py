@@ -31,7 +31,7 @@ class DecoderModel(nn.Module):
             raise ValueError("DecoderModel supports MHA only")
         self.config = config
         self.io = TokenIO(config)
-        # The three backends are stateless. Each layer owns its projections and norms.
+        # The backend is stateless. Each layer owns its projections and norms.
         self.layers = nn.ModuleList(DecoderLayer(config, backend) for _ in range(config.num_layers))
         self.final_norm = RMSNorm(config)
         self.requires_grad_(False)
@@ -75,17 +75,27 @@ class DecoderModel(nn.Module):
             x = layer(x, positions)
         return self._logits(x, last_token_only)
 
+    def cached_workspace_numel(self, device: torch.device, *, decode: bool) -> int:
+        """Preflight before allocation or append. Serial layers share one scratch buffer."""
+        required = 0
+        for layer in self.layers:
+            backend = layer.attention.backend
+            backend.check_cached(self.config, device)
+            if decode:
+                required = max(required, backend.workspace_numel(self.config))
+        return required
+
     @torch.no_grad()
     def forward_cached(self, input_ids: torch.Tensor, request: RequestState,
                        *, last_token_only: bool = False) -> torch.Tensor:
         """Append one full prompt or one new token. Keep weights fixed for the request."""
         self._validate_inputs(input_ids, last_token_only)
         request.check_model(self.config, input_ids.device)
-        if any(not layer.attention.backend.supports_cached for layer in self.layers):
-            raise NotImplementedError("All layers must support cached attention")
         batch, tokens = input_ids.shape
         if batch != 1 or (request.committed_length and tokens != 1):
             raise ValueError("Cached execution requires B=1 and single-token decode")
+        required = self.cached_workspace_numel(input_ids.device, decode=request.committed_length > 0)
+        request.check_workspace(required)
 
         ctx = request.begin_append(tokens)
         try:

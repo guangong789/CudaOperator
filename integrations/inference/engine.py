@@ -72,7 +72,13 @@ class InferenceEngine:
 
             self._serial += 1
             capacity = required if capacity is None else capacity
-            request = RequestState(str(self._serial), cfg, capacity, prompt_ids.device)
+            numel = self.model.cached_workspace_numel(prompt_ids.device, decode=max_new_tokens > 1)
+            workspace = None
+            if numel:
+                with torch.inference_mode(False):
+                    workspace = torch.empty(numel, dtype=torch.float32, device=prompt_ids.device)
+            request = RequestState(str(self._serial), cfg, capacity, prompt_ids.device,
+                                   workspace=workspace)
             self._active = request
             generated = []
             ids = prompt_ids

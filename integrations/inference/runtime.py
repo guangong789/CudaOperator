@@ -125,16 +125,22 @@ class RecoverableHostError(ValueError):
 
 
 class RequestState:
-    """Own a private cache. Only commit advances the valid history of all layers."""
+    """Own a private cache and optional, exclusively donated scratch on its stream.
+
+    The caller must order injected storage on this stream and never lend it to
+    another live request. Scratch has no history and is not rolled back on abort.
+    """
 
     def __init__(self, request_id: str, config: ModelConfig, capacity: int,
-                 device: torch.device | str):
+                 device: torch.device | str, *, workspace: torch.Tensor | None = None):
         self.request_id = request_id
         self._config = config
         self._cache = StaticKVCache(config, capacity, device)
         self._committed_length = 0
         self._status = RequestStatus.READY
         self._active: AppendContext | None = None
+        self._workspace = workspace
+        self.check_workspace(0)
 
     @property
     def stream(self) -> torch.cuda.Stream | None:
@@ -171,6 +177,33 @@ class RequestState:
         self._require(RequestStatus.READY)
         if config != self._config or device != self._cache.device:
             raise ValueError("Request and model must share configuration and device")
+
+    def _validate_workspace(self) -> None:
+        w = self._workspace
+        if w is None:
+            return
+        if not isinstance(w, torch.Tensor) or w.dtype != torch.float32:
+            raise TypeError("Workspace must be an FP32 tensor")
+        if w.device != self._cache.device or w.layout != torch.strided:
+            raise ValueError("Expected strided workspace on the cache device")
+        if w.ndim != 1 or not w.is_contiguous() or w.numel() == 0:
+            raise ValueError("Expected nonempty contiguous 1D workspace")
+        if w.requires_grad or w.is_inference() or w.is_neg():
+            raise ValueError("Workspace must be a normal tensor without gradients or lazy negation")
+        if torch._C._is_alias_of(w, self._cache._storage):
+            raise ValueError("Workspace must have independent storage")
+
+    def check_workspace(self, required: int) -> None:
+        self._require(RequestStatus.READY)
+        self._validate_workspace()
+        if required and (self._workspace is None or self._workspace.numel() < required):
+            raise ValueError(f"Request needs a workspace with at least {required} FP32 elements")
+
+    def borrow_workspace(self, ctx: AppendContext) -> torch.Tensor | None:
+        """Borrow only for operations ordered on this active append's stream."""
+        self._require_active(ctx)
+        self._validate_workspace()
+        return self._workspace
 
     def visible_storage(
         self, ctx: AppendContext, layer_idx: int

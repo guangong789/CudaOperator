@@ -49,6 +49,8 @@ class SelfAttention(nn.Module):
         else:
             request.write(ctx, layer_idx, k, v)
             keys, values, length = request.visible_storage(ctx, layer_idx)
-            attended = self.backend.forward_cached(q, keys, values, kv_len=length)
+            workspace = request.borrow_workspace(ctx) if ctx.start else None
+            attended = self.backend.forward_cached(q, keys, values, kv_len=length,
+                                                   workspace=workspace)
         merged = attended.transpose(1, 2).flatten(2)
         return self.out_proj(merged)
