@@ -1,197 +1,204 @@
-# CUDA Operator
+# CudaOperator
 
-本项目使用 CUDA C++ 实现 Reduce、SGEMM、Softmax 和 Flash Attention 算子，并记录各版本的并行划分、访存方式和性能变化。算子使用 CPU、CUB 或 cuBLAS 作为对照，使用 CUDA Event 进行性能测试，并使用 Nsight Compute 分析内存吞吐、warp stall、occupancy 和指令调度。
+**From CUDA Kernels to Stateful Transformer Inference**
 
-## 技术范围
+CudaOperator 是一个 GPU Systems Engineering 项目。从 CUDA C++ 手写的归约、矩阵乘法和 Attention 出发，通过 PyTorch Dispatcher 将自定义算子接入有状态的 Transformer 推理引擎，再沿 GPU 时间线追踪优化对完整请求的影响。
 
-- 开发语言：C++23、CUDA C++20
-- 构建工具：CMake 4.0 或更高版本、CUDA Toolkit
-- 优化方法：线程与数据分块、合并访存、`float4` 向量化、shared memory、register tiling、warp shuffle、double buffering 和 online softmax
-- 性能分析：CUDA Event、Nsight Compute、Roofline、memory workload、scheduler 和 occupancy
-- 对照实现：CPU、CUB、cuBLAS
+| 研究问题 | 工程入口 |
+|---|---|
+| How do we optimize a GPU kernel? | [从访存优化到 Split-KV](#kernels) |
+| How do we integrate it into a real execution system? | [从 Tensor Adapter 到推理引擎](#inference) |
+| How much of that optimization survives end-to-end execution? | [11.94× 加速去了哪里？](#study) |
 
-## 构建
+[快速开始](#start) · [技术路线](#roadmap) · [仓库结构](#structure) · [验证与分析](#validation) · [文档索引](#docs) · [限制与展望](#limits)
 
-新构建目录默认使用 `sm_86`。可以在配置时传入 `-DCMAKE_CUDA_ARCHITECTURES=86` 或其他目标架构号。已有构建目录沿用缓存的架构设置。
+**深入阅读**　[架构与使用指南](integrations/README.md) · [实验记录与复现](integrations/EXPERIMENTS.md) · [性能建模与系统研究](integrations/PERFORMANCE.md)
 
-```bash
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
+<a id="study"></a>
+
+## Where Did the 11.94× Speedup Go?
+
+在 RTX 3060 Laptop GPU 上，单 Token Decode 的有效 KV 长度为 2048。把每个 Head 的工作从单 Warp（C1）分给 32 个 KV 分区（S32），一次 FP32 Attention 从 **252.75 μs 降至 21.17 μs**，包含最后的 Merge。四层 Decoder 能省下多少时间？
+
+![单 Warp 与 Split-KV 在算子、GPU 时间线和完整请求三个测量边界上的耗时比](integrations/assets/performance/02-speedup-propagation.svg)
+
+*图中各行均为 C1 与 S32 的耗时中位数之比，大于 1 表示 S32 更快。以下三组独立采集，不能逐行相减来分摊开销。*
+
+- **Native Operator**　4 个 Head，每头 64 维。普通提交下，每批 32 次调用，取 32 个 CUDA Event 批均值的中位数，得到 **11.94×**。
+- **GPU Timeline**　另一次单步 Decode 采集中，同一条 Nsight Systems Trace 内的四层 Attention Active 加速 **14.14×**，按全部 Kernel 活跃区间的并集计算，整体 Kernel Active 加速 **3.84×**。首个 Kernel 开始至末个结束的跨度却从 4.85 ms 增至 5.74 ms。
+- **Generation**　输入 1792 个 Token，生成 256 个。计至当前 Stream 完成，C1 与 S32 的请求延迟中位数分别为 936.51 和 980.72 ms。独立复测中 S32 仍较慢。
+
+Attention 提前完成时，下一个投影是否已经提交？[完整研究](integrations/PERFORMANCE.md#propagation)结合提交时序、受控重叠与同步消融，分析这组长请求为何没有获得相应的端到端收益。
+
+<a id="kernels"></a>
+
+## CUDA Kernel Engineering
+
+| 模块 | 优化演进 | 关键设计问题 |
+|---|---|---|
+| [Reduce v0–v7](reduce/) | Shared Memory、归约树重排、`float4`、展开、Warp Shuffle | 如何减少分支分化、Bank Conflict 和同步？ |
+| [SGEMM v0–v5](sgemm/) | CTA 分块、Register Tiling、转置、双缓冲 | 一次加载的数据能参与多少次乘加？ |
+| [Softmax v0–v5](softmax/) | Block / Warp 归约、向量化、Warp per Row、Online Softmax | 能否在遍历输入时同时更新最大值与归一化因子？ |
+| [Flash Attention v0–v2](flash_attention/READ_FLASH_ATTENTION.md) | KV 分块、Subwarp 协作、XOR Swizzle、Q Tile 独占 | 如何跨 KV Tile 保留在线状态？ |
+| [Cached Attention](flash_attention/flash_attention_cached.cu) | 静态存储、全局因果位置、逻辑前缀 | 如何直接读取有效历史并跳过未写入的尾部？ |
+| [Single-Warp Decode](flash_attention/flash_attention_decode.cu) | 每头一个 Warp，从逐项读取到四 Token Register Tile | 如何增加独立加载与计算的机会？ |
+| [Split-KV Decode](flash_attention/flash_attention_splitkv.cu) | 沿 KV 轴并行，Partial Attention 后归并 | 分区增加的并行度何时能抵消 Merge 成本？ |
+
+### FP32 SGEMM
+
+[v5](sgemm/sgemm_v5.cu) 采用 **128×128×8 CTA Tile**（M×N×K），每个线程计算 **8×8 Register Tile**。通过 `float4` 向量化访问，在 Shared Memory 中转置 A，交替使用两组缓冲区。边界加载和写回单独处理非整除尺寸。
+
+| 历史输入 M×K×N | v5（GFLOP/s） | cuBLAS Pedantic FP32（GFLOP/s） | v5 / cuBLAS |
+|---|---:|---:|---:|
+| [4096³](sgemm/assets/image-52.png) | 6310.79 | 6577.77 | 95.9% |
+| [4097×4098×4099](sgemm/assets/image-55.png) | 5940.99 | 6162.61 | 96.4% |
+
+[历史实验](sgemm/READ_SGEMM.md)在 RTX 3060 Laptop GPU 上观察到性能波动，v3 起选取多轮峰值。百分比以表内实测 cuBLAS 吞吐为分母。[当前 Benchmark](sgemm/bm_sgemm.cu) 改用五个批次的中位数，复测时需区分统计口径。
+
+### 从归约到 Attention
+
+Reduce 让线程协作计算部分和。Online Softmax 在归约时同时维护最大值与指数和。Flash Attention 进一步维护未归一化的 Value 加权和，从而避免物化完整的 Attention Matrix。Split-KV 将这三项状态写入 Workspace，Merge 在统一的最大值下重新缩放并归一化。
+
+- [Softmax 历史对照](softmax/READ_SOFTMAX.md)中，4096×1024 输入下 v2/v3 相对 v0 加速 4.47×。v5 的 Online Softmax 在该形状下更慢，但其状态可以跨 Tile 合并。
+- [Square Attention 历史对照](flash_attention/READ_FLASH_ATTENTION.md)中，FP32、`[B,H,N,D]=[4,8,1024,64]`、非因果模式下，v0 → v2 的 Event 中位数从 174.10 降至 9.76 ms（17.84×）。历史 v2 源码散列与当前版本不同。该比值仅比较项目内的两个版本，[PyTorch SDPA 对照](integrations/EXPERIMENTS.md#square)另行测量。
+
+<a id="inference"></a>
+
+## PyTorch & Transformer Inference
+
+### Custom CUDA Operators
+
+[Direct Binding](integrations/pytorch/csrc/binding.cpp) 和 [Dispatcher](integrations/pytorch/csrc/registration.cpp) 共用 Square Attention 的 C++ Tensor Adapter。Adapter 校验张量，在输入设备的 PyTorch Current CUDA Stream 上调用 Native Launcher。
+
+| `torch.ops.cudaoperator` | 执行路径 |
+|---|---|
+| `flash_attention` | Square Attention，支持 causal / non-causal，也可通过 Direct Binding 调用 |
+| `cached_prefill` | 完整 Prompt 的因果 Attention |
+| `cached_decode` | 单 Warp Register-Tiled Decode |
+| `split_kv_decode` | 2–32 个分区，调用者提供独占 Workspace |
+
+四个算子均返回独立输出。Split-KV 通过 `Tensor(a!)` 声明 Workspace 写入，Adapter 在 Eager 下显式推进普通 Workspace 的 Version Counter。专项验证覆盖 [FakeTensor、`torch.compile` 与固定地址 CUDA Graph Replay](integrations/EXPERIMENTS.md#dispatcher)。
+
+### Decoder 与请求状态
+
+[DecoderModel](integrations/inference/model.py) 默认包含 4 层 Pre-RMSNorm Decoder，Hidden Size 256，4 个注意力头（MHA），每头 64 维。每层使用合并 QKV 投影、Split-half RoPE、因果 Attention、SwiGLU 和残差连接。Embedding 与 LM Head 共享权重，末位模式在 LM Head 前选择最后一个位置。
+
+| [Backend](integrations/inference/backends.py) | 全量重算 | Cached Prefill / Decode |
+|---|---|---|
+| `ReferenceAttention` | 显式矩阵运算 | — |
+| `SDPAAttention` | PyTorch SDPA | SDPA 读取有效前缀 |
+| `NativeAttention` | Flash Attention v2 | — |
+| `NativeCachedAttention` | Flash Attention v2 | Native Prefill，显式选择 `c1_v2` 或 `split_kv` |
+
+[InferenceEngine](integrations/inference/engine.py) 为每个正预算生成请求创建独立的 [RequestState](integrations/inference/runtime.py)。首次 Prefill 处理完整 Prompt，随后每次 Decode 只投影一个新 Token。Native 路径不会静默回退到 SDPA。
+
+- **存储**　Static KV Cache 形状为 `[层数,2,1,头数,容量,头维度]`。容量决定物理跨度，逻辑长度决定可见范围。Split-KV 在预算大于 1 时预分配一块 Workspace，四层在同一 Stream 上顺序复用。
+- **事务**　各层写入同一追加区间，写完本层后才能读取新增 KV。LM Head 成功提交后统一推进长度。可恢复的主机异常中止追加，未知执行异常终止请求。
+- **生成**　生成的 Token 在下一步才写入 KV。输入 P 个 Token、实际生成 g ≥ 1 个时，提交长度为 `P + g - 1`。返回结果包含触发停止的 EOS。零预算跳过 Prefill。
+
+[系统验证](integrations/EXPERIMENTS.md#system)对照同权重全量重算，2275 步末位 Logits 均在容差内，475 次 Greedy 选词全部一致。另有 200 次固定与交替容量请求的存储生命周期检查。
+
+<a id="roadmap"></a>
+
+## Engineering Roadmap
+
+下图展示技术演进与实验关系。SGEMM 的分块经验用于 Attention 设计，Attention Kernel 独立实现。
+
+```mermaid
+flowchart TD
+    M["CUDA Memory Optimization"] --> G["FP32 SGEMM"]
+    M --> R["Parallel Reduction"]
+    R --> S["Online Softmax"]
+    G -.->|Tiling| F["Flash Attention"]
+    S --> F
+    F --> K["Cached Attention / Split-KV"]
+    F --> P["PyTorch Integration"]
+    K --> P
+    P --> I["Stateful Transformer Inference"]
+    K -->|Operator Timing| X["Cross-layer Performance Research"]
+    I -->|Request Timing| X
+    classDef kernel fill:#e4eef7,stroke:#547493,color:#18364e
+    classDef system fill:#e3f1eb,stroke:#508173,color:#173f35
+    classDef study fill:#f9ecd8,stroke:#ac7843,color:#553718
+    class M,G,R,S,F,K kernel
+    class P,I system
+    class X study
 ```
 
-默认配置全部算子。以下命令在独立目录中只构建 Flash Attention。
+<a id="structure"></a>
+
+## Repository Structure
+
+| 目录 | 职责 |
+|---|---|
+| [reduce/](reduce/) · [sgemm/](sgemm/) · [softmax/](softmax/) · [flash_attention/](flash_attention/) | Native Kernel、Launcher、独立验证与 Benchmark |
+| [include/cudaHelper/](include/cudaHelper/) · [cmake/](cmake/) | CUDA 错误处理、Event Timer、采样统计与 CMake Target |
+| [integrations/pytorch/](integrations/pytorch/) · [integrations/inference/](integrations/inference/) | Extension、算子注册、模型与推理引擎 |
+| [integrations/testing/](integrations/testing/) · [integrations/tools/](integrations/tools/) | 共享参考实现、测量、Trace 解析与离线回放 |
+| [scripts/](scripts/) · [profiling/](profiling/) | 模块测试脚本、Nsight Compute 采集与解析 |
+
+<a id="start"></a>
+
+## Build & Quick Start
+
+以下命令从仓库根目录执行。已验证环境为 WSL2 Ubuntu 22.04、RTX 3060 Laptop GPU（SM86）、CUDA Toolkit 12.4 和 G++ 13。
+
+### Native CUDA
+
+需要 CMake ≥ 4.0、CUDA Toolkit 和兼容的 GPU。项目设置 Host C++23、CUDA C++20。下例使用 Ninja，仅配置 Flash Attention 并构建、执行 Split-KV 正确性测试，无需 PyTorch。
 
 ```bash
-cmake -S . -B out/build-fa -DCMAKE_BUILD_TYPE=Release -DCUDA_OPERATOR_MODULE=flash_attention
-cmake --build out/build-fa --target bm_flash_attention
+build=$(mktemp -d)
+cmake -S . -B "$build" -G Ninja -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_CUDA_ARCHITECTURES=86 -DCUDA_OPERATOR_MODULE=flash_attention -DBUILD_TESTING=ON
+cmake --build "$build" --target check_flash_attention_splitkv --parallel 2
 ```
 
-全量构建示例将产物放在 `build/`，以下是各模块的 benchmark 入口。
+### PyTorch Integration & Inference
+
+先按[环境与构建](integrations/README.md#环境与构建)配置并激活 Python 环境。已验证 Python 3.10、PyTorch 2.6.0+cu124。CPU 回归无需加载扩展。
 
 ```bash
-./build/bm_reduce
-./build/bm_sgemm
-./build/bm_softmax
-./build/bm_flash_attention
+python -m integrations.inference.tests.validate_engine --device cpu
 ```
 
-## Reduce
-
-![alt text](assets/image.png)  
-
-包含 v0-v7 和 CUB reference，依次分析非合并访存、线程束分化、shared-memory bank conflict、`float4` 向量化、循环展开和 warp shuffle。测试规模为 `N = 67,108,864`；向量化版本记录的显存吞吐为 320 GB/s。
-
-实现与分析见 [READ_REDUCE](reduce/READ_REDUCE.md)。
-
-## SGEMM
-
-![alt text](assets/image-1.png)  
-
-包含 v0-v5 和 cuBLAS reference，覆盖 shared-memory tiling、单线程多数据映射、register tiling、向量化访存、矩阵转置实验和 double buffering。`4096 x 4096 x 4096` 测试中，v5 记录为 6310.79 GFLOPS，对应同配置 cuBLAS FP32 性能的 95.9%。
-
-实现与分析见 [READ_SGEMM](sgemm/READ_SGEMM.md)。
-
-## Softmax
-
-![alt text](assets/image-2.png)  
-
-包含 v0-v5，覆盖 shared-memory reduction、warp shuffle、`float4` 向量化、warp-level reduction、warp-per-row 和 online softmax。`M = 4096, N = 1024` 测试中，v2 与 v3 记录为 0.1099 ms，对应约 305 GB/s 的有效带宽。
-
-实现与分析见 [READ_SOFTMAX](softmax/READ_SOFTMAX.md)。
-
-## Flash Attention
-
-包含 v0–v2 的 FP32 Flash Attention forward。v0 使用分块与在线 Softmax，v1 引入 Subwarp 协作与 Q 的 XOR Swizzle，v2 改为每个 CTA 负责一个 Q Tile，并在 CTA 内持续更新在线状态。三版均支持 causal、non-causal 和不规则 sequence length，输入布局为 `[batch, head, sequence, head_dim]`。
-
-Benchmark 默认使用 `head_dim=64`。v2 针对这一维度特化，其他受支持的维度回退到 v1。数学推导、执行模型和性能对照见 [READ_FLASH_ATTENTION](flash_attention/READ_FLASH_ATTENTION.md)。
-
-### PyTorch 集成（M03–M06、M07.3-D1）
-
-[PyTorch Extension](integrations/pytorch/) 的 Square Attention 接受同形、同卡、连续的 FP32 `[B,H,N,64]` 输入，仅支持无梯度 forward。已验证环境为 WSL2 Ubuntu 22.04、RTX 3060 Laptop、Python 3.10、PyTorch 2.6.0+cu124、CUDA Toolkit 12.4、G++ 13 和 Ninja。需有可用的 NVIDIA 驱动、Python 开发头文件、`venv`，且 `nvcc`、`c++`、`ninja` 在 PATH 中。[加载器](integrations/pytorch/load_extension.py) 固定目标架构为 SM86，使用 Ninja JIT 独立构建，无需先运行 CMake。
-
-在仓库根目录运行。前两行仅用于首次创建环境，已有对应环境时直接运行验证脚本。
+GPU 路径需要 Ninja、Python 开发头文件和本地 CUDA Toolkit。[Extension Loader](integrations/pytorch/load_extension.py) 通过 Ninja JIT 独立构建，目标固定 SM86，已验证使用 C++17。首次调用编译并加载，后续可复用构建缓存。
 
 ```bash
-python3.10 -m venv .venv
-.venv/bin/python -m pip install torch==2.6.0 --index-url https://download.pytorch.org/whl/cu124
-.venv/bin/python integrations/pytorch/verify.py
-.venv/bin/python integrations/pytorch/correctness.py
-.venv/bin/python integrations/pytorch/compiler_validation.py
+export CUDAOPERATOR_BUILD_DIR="$(mktemp -d)"
+python -m integrations.pytorch.tests.verify
+python -m integrations.inference.tests.validate_native_cached --output "$(mktemp -d)"
 ```
 
-首个脚本编译并验证 Direct Binding、Dispatcher 和非默认 Stream。后两个脚本分别检查数值正确性和 Fake Tensor、FX、Eager、Inductor 及动态形状。扩展与验证结果写入 `out/integrations/pytorch/`。编译验证依赖该版本 PyTorch 的内部接口及 Triton。
+直接调用算子、对照缓存与全量重算、运行 Greedy Generation 的示例见[快速开始](integrations/README.md#快速开始)。
 
-**Native Cached Attention** 已通过 Eager Dispatcher 暴露 `torch.ops.cudaoperator` 下的 `cached_prefill`、`cached_decode` 和 `split_kv_decode`。三者使用 B=1、FP32、MHA、D=64，接收完整连续 K/V Cache 和有效长度。Split-KV 还要求调用者提供独立 Workspace。DecoderModel 的 Cached 路径仍使用 SDPA。
+<a id="validation"></a>
 
-```bash
-# 常规 Eager 回归与固定地址 CUDA Graph 验证
-.venv/bin/python -B -m integrations.pytorch.validate_cached_ops
-.venv/bin/python -B -m integrations.pytorch.cached_graph_validation
+## Validation & Profiling
 
-# 分别运行 Compiler 兼容性诊断和纯 PyTorch 最小复现
-.venv/bin/python -B -m integrations.pytorch.cached_compiler_validation
-.venv/bin/python -I -B integrations/pytorch/reproducers/inductor_snapshot_alias.py
-```
+- **正确性**　Reduce 按 Block 对照部分和，使用 CUB 作性能基线。SGEMM 对照 CPU 与 cuBLAS。Attention 使用独立 CPU FP64 参考，模型与缓存路径另做同权重全量重算和 SDPA 对照。Native 缓存算子另有 Compute Sanitizer 记录。
+- **构建与回归**　全模块启用 `BUILD_TESTING` 时，CTest 注册 260 项。单个 `check_*` 目标只运行对应子集。[自动 CI](.github/workflows/ci.yml) 检查共享脚本语法，[手动 CUDA Workflow](.github/workflows/cuda-correctness.yml) 在指定 GPU Runner 上执行所选版本。
+- **性能**　CUDA Event 测量 Stream 时间区间。Nsight Compute 与 SASS 用于核对指令和访存，Nsight Systems 用于关联 Host 提交与 GPU 时间线。[离线回放](integrations/EXPERIMENTS.md#reproduce)使用 Python 标准库，历史原始数据需另备。
 
-**已知限制**　在上述环境中，后两条命令会因 Inductor 返回的快照与 Workspace 共享存储而以非零状态退出。最小复现无需项目扩展。详见[实验记录](integrations/EXPERIMENTS.md)第 6、7 节。
+<a id="docs"></a>
 
-可选的 Benchmark 需要 `nvidia-smi`，Host 测试还读取 Linux 的 `/proc/cpuinfo`。`device_benchmark.py` 另需在固定目录构建 Native 基线并导出编译命令。
+## Documentation & Research
 
-```bash
-d=out/integrations/pytorch/m05d/native
-cmake -S . -B "$d" -G Ninja -DCMAKE_BUILD_TYPE=Release -DCUDA_OPERATOR_MODULE=flash_attention \
-    -DCMAKE_CUDA_FLAGS_RELEASE="-O2 -DNDEBUG" -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
-cmake --build "$d" --target bm_flash_attention
-```
+| 阅读方向 | 文档 |
+|---|---|
+| CUDA 基础与矩阵计算 | [Reduce](reduce/READ_REDUCE.md) · [SGEMM](sgemm/READ_SGEMM.md) · [Softmax](softmax/READ_SOFTMAX.md) |
+| Attention 与硬件分析 | [Flash Attention](flash_attention/READ_FLASH_ATTENTION.md) · [Nsight Compute CLI](profiling/USAGE.md) |
+| 模型、算子与请求契约 | [Integration Guide](integrations/README.md) |
+| 正确性、负向实验与复现命令 | [Experimental Evidence](integrations/EXPERIMENTS.md) |
+| 算子加速、关键路径与同步消融 | [Performance Research](integrations/PERFORMANCE.md) |
 
-## Decoder-only Transformer（M07.1）
+<a id="limits"></a>
 
-[DecoderModel](integrations/inference/model.py) 实现完整的 Llama 风格前向计算。默认由 Token Embedding、4 层 Pre-RMSNorm Decoder（因果 MHA、RoPE、SwiGLU 和残差连接）、Final RMSNorm 和共享 Embedding 权重的 LM Head 组成。`last_token_only=True` 在 LM Head 前选取最后一个位置。
+## Limitations & Future Work
 
-模型随机初始化并冻结参数，仅支持 FP32 前向计算。模型持有权重，`forward()` 对等长无填充的输入做完整历史重算，作为增量推理的对照。请求状态由外部管理。随机权重用于验证计算和状态语义，生成结果不代表语言生成质量。
+- 当前以 FP32、SM86 为主，部分基础算子使用编译期固定尺寸。性能结果受硬件、输入规模、采样与同步边界影响。
+- 模型随机初始化、冻结权重，仅支持前向 MHA。推理引擎限单设备、单请求、固定容量 KV Cache 和 Greedy 生成，不评估语言生成质量。
+- Token ID 检查和逐步读取 Argmax 会引入 Host 同步。逻辑 Commit 不等待 GPU 完成，Abort 不能恢复任意异步设备错误。
+- PyTorch 2.6.0+cu124 下观察到 [Inductor Snapshot Aliasing](integrations/EXPERIMENTS.md#snapshot)。编译图额外返回的 Workspace 快照可能随后被覆盖，独立复现预期以非零状态退出。
 
-[三种 Attention 后端](integrations/inference/backends.py) 由调用者显式指定。`ReferenceAttention` 使用显式矩阵运算，`SDPAAttention` 调用 PyTorch SDPA，两者均支持 CPU 和 CUDA。`NativeAttention` 要求 CUDA 和 `head_dim=64`，首次调用时通过上述扩展加载 Flash Attention V2。
-
-[模型验证](integrations/inference/validate_model.py) 使用相同权重的独立 CPU FP64 实现核对完整及末位 logits，并检查因果前缀不变性。使用上述 PyTorch 环境，在仓库根目录运行以下命令。CPU 验证无需加载 CUDA 扩展，将 `device=cpu` 改为 `device=cuda` 后再运行一次可覆盖 Native 后端。
-
-```bash
-device=cpu
-.venv/bin/python -B -m integrations.inference.validate_primitives --device "$device"
-.venv/bin/python -B -m integrations.inference.validate_attention --device "$device"
-.venv/bin/python -B -m integrations.inference.validate_model --device "$device"
-```
-
-## 有状态推理（M07.2）
-
-[InferenceEngine](integrations/inference/engine.py) 固定使用一个模型，每次正预算的 `generate()` 创建独立请求，按对象身份检查归属。每个 Engine 一次只执行一个请求。调用期间保持权重、RoPE 表和设备不变，不做权重版本跟踪。请求的所有操作在创建它的主机线程和同一 CUDA Stream 上顺序提交。
-
-- [RequestState](integrations/inference/runtime.py) 持有已提交长度和一次性分配的连续 FP32 KV，布局为 `[L,2,1,H,Capacity,D]`。每层写入旋转后的 K 和原始 V，所有层共用同一追加区间。
-- `prefix()` 只返回已提交历史。当前层写入后，`visible_storage()` 允许后端在本次追加内读取完整存储的前 `kv_len` 项。借用视图只供读取。全部层、最终归一化和 LM Head 成功提交后统一推进长度。已知可恢复的主机异常中止追加，未知执行异常终止请求。逻辑提交不等待 GPU 完成。
-- [forward_cached()](integrations/inference/model.py) 使用 PyTorch SDPA。Prefill 处理完整 Prompt，启用因果掩码。Decode 仅投影一个新 Token，它可见全部有效 K/V，关闭因果掩码。当前仅支持单请求、B=1、MHA 和 Greedy，尚未接入 Native Cached 算子，也不支持分块 Prefill 或调度。
-
-在仓库根目录使用上述 PyTorch 环境运行以下示例。
-
-```bash
-.venv/bin/python -B - <<'PY'
-import torch
-from integrations.inference.backends import SDPAAttention
-from integrations.inference.config import ModelConfig
-from integrations.inference.engine import InferenceEngine
-from integrations.inference.model import DecoderModel
-
-torch.manual_seed(2026)
-device = "cpu"
-engine = InferenceEngine(DecoderModel(ModelConfig(), SDPAAttention()).to(device).eval())
-prompt = torch.tensor([[13, 84, 155]], device=device)
-print(engine.generate(prompt, max_new_tokens=4, eos_token_id=2, capacity=6))
-PY
-```
-
-`generated_token_ids` 只包含新生成的 ID，包含触发停止的 EOS。每步对末位 logits 取 argmax，选出的 Token 在下一次 Decode 才写入 KV。实际生成 `g ≥ 1` 个 Token 时，执行 1 次 Prefill 和 `g - 1` 次 Decode，最终提交长度为 `P + g - 1`。EOS 立即停止，其他正常结束返回 `MAX_NEW_TOKENS`。Token ID 检查和读取 argmax 结果会引入 CUDA 主机同步。
-
-Prompt 长度为 `P`，正预算为 `G` 时，默认容量为 `P + G - 1`。显式容量必须覆盖完整预算且不超过模型位置上限，超限直接拒绝。默认配置最多处理 2048 个位置，含最后一个待输入 Token 的总序列可达 2049。零预算校验输入后返回空结果和已提交长度 0，不分配缓存或执行 Prefill。
-
-在仓库根目录运行以下回归命令。只验证 CPU 时将 `cpu cuda` 改为 `cpu`。
-
-```bash
-for device in cpu cuda; do
-    for suite in primitives attention model runtime cached engine; do
-        .venv/bin/python -B -m "integrations.inference.validate_${suite}" --device "$device"
-    done
-done
-```
-
-## 验证
-
-完成构建后，在有兼容 NVIDIA GPU 的机器上运行四个模块的 CPU 对拍。
-
-```bash
-ctest --test-dir build --output-on-failure
-```
-
-- **Reduce** 的 v0–v7 和 `cub` 逐 block 对拍部分和，覆盖单元素、block 边界和补零边界。v4、v7 与 `cub` 还覆盖历史大尺寸，包括 `32M±1` 和 `64M`。
-- **SGEMM** 的 v0–v5 覆盖单元素、对齐、多维尾块、skinny K 和长 K 矩形。v5 还覆盖历史的大 K、Transformer 和不规则尺寸。
-- **Softmax** 的 v0–v5 覆盖随机、常数、大幅度 logits 和逐行偏移的尖峰。公共形状包含 `4096×1024` 和 `8×128`，v4/v5 另测 `8×132` 的向量尾块。
-- **Flash Attention** 的 v0–v2 覆盖两种 mask 模式、Q/KV tile 边界、`D=63/64/128`、多 batch 多 head、非默认 stream，以及跨 KV tile 更新最大 logit 的情形。v2 还验证原生 D64 路径、回退和启动参数边界。
-
-单模块脚本会构建对应的测试程序，再由 CTest 运行该版本的全部用例并显示逐项对拍结果。
-
-```bash
-./reduce/test_reduce.sh --version v4
-./sgemm/test_sgemm.sh --version v5
-./softmax/test_softmax.sh --version v5
-./flash_attention/test_flash_attention.sh --version v2
-ctest --test-dir build -N -L '^sgemm[.]v5$'
-```
-
-省略 `--version` 会运行该模块的全部版本。脚本默认使用仓库根目录下已配置好的 `build/`，也可以传入其他构建目录。配置时传入 `-DBUILD_TESTING=OFF` 可跳过 CTest 用例和检查 target。
-
-手动触发 GitHub Actions 的 **CUDA correctness** 工作流时，可以选择 `module` 和 `version`。工作流按所选模块配置 CMake，再调用相同的测试脚本。默认 runner 标签为 `cuda-gpu`，可通过仓库变量 `CUDA_TEST_RUNNER` 指定其他标签。runner 需具备 CUDA 编译工具链和兼容 GPU，构建架构可通过 `CUDA_TEST_ARCHITECTURES` 指定。
-
-性能数据记录于 WSL2 上的 Ubuntu，使用 CUDA Toolkit 12.4 和 RTX 3060 Laptop GPU（`sm_86`）。输入规模见各算子文档。
-
-## 当前限制
-
-- Flash Attention 当前实现 FP32 forward，`head_dim` 受每个 block 的动态 shared memory 容量限制。
-- Reduce、SGEMM 和 Softmax 的部分版本使用编译期固定的输入规模。
-- 当前接口未包含跨 GPU 通信和分布式执行。
+后续研究方向包括 Tensor Core 编程、混合精度 GEMM、异步数据搬运、完整 Decode 步的 CUDA Graph 重放，以及硬件计数器指导的优化。
