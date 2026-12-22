@@ -5,10 +5,14 @@ import traceback
 from datetime import datetime, timezone
 
 import torch
+
+from ..testing.numerical import SEED, metrics
+from .load_extension import BUILD
 from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
-from . import fake_registration, validate_cached_ops as val
-from .compiler_validation import metadata
+from . import fake_registration
+from ..testing import cached_fixtures as val
+from ..testing.tensor_metadata import abstract_metadata as metadata, storage
 
 ops = torch.ops.cudaoperator
 L, H, P = 33, 4, 2048
@@ -126,7 +130,7 @@ def profile_call(fn, args):
 
 def fixed(case, backend, folder):
     torch._dynamo.reset()
-    torch.manual_seed(val.test.SEED)
+    torch.manual_seed(SEED)
     fn, s = CASES[case]
     groups = [val.inputs(H, L if case == 'prefill' else 1, L, P)
               for _ in range(2 if case == 'C' else 1)]
@@ -166,15 +170,15 @@ def fixed(case, backend, folder):
         for (q, _, _), y, ref in zip(groups, ys, refs):
             val.check_output(y, q, *args)
             assert y.stride() == torch.empty_like(q, memory_format=torch.contiguous_format).stride()
-            checks.append(val.test.metrics(y, ref))
+            checks.append(metrics(y, ref))
             assert checks[-1]['status'] == 'PASS', checks[-1]
         if s:
             assert torch.equal(w, expected) and not torch.equal(before, w)
             assert torch.equal(before[H*s*66:], w[H*s*66:])
             if case == 'B':
                 assert torch.equal(ys[1], expected[:64])
-                observations.append(dict(phase=phase, workspace=val.storage(w),
-                                         snapshot=val.storage(ys[1]),
+                observations.append(dict(phase=phase, workspace=storage(w),
+                                         snapshot=storage(ys[1]),
                                          aliases=torch._C._is_alias_of(ys[1], w),
                                          prior_changed=snapshot is not None and
                                          not torch.equal(snapshot[0], snapshot[1])))
@@ -183,7 +187,7 @@ def fixed(case, backend, folder):
                          changed=int((before != w).sum()), tail_changed=int((before[H*s*66:] != w[H*s*66:]).sum())))
     if graphs:
         (folder / (case + '.fx')).write_text('\n'.join(graphs))
-    result = dict(rows=rows, storages=[val.storage(x) for x in args])
+    result = dict(rows=rows, storages=[storage(x) for x in args])
     if observations:
         result['snapshots'] = observations
         result['independent'] = not any(x['aliases'] or x['prior_changed'] for x in observations)
@@ -211,7 +215,7 @@ def varying(dynamic):
     for length, s, capacity in ((33, 8, P), (34, 8, P), (34, 2, P), (34, 2, 512), (33, 8, P)):
         xs = val.inputs(H, 1, length, capacity)
         y = run(*xs, w, length, s)
-        check = val.test.metrics(y, val.reference(*xs, length, False))
+        check = metrics(y, val.reference(*xs, length, False))
         assert check['status'] == 'PASS'
         rows.append((length, s, capacity, len(graphs), check['max_abs']))
     return dict(graphs=graphs, rows=rows)
@@ -220,12 +224,12 @@ def varying(dynamic):
 def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
-    folder = val.test.BUILD / 'cached_compiler' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    folder = BUILD / 'cached_compiler' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     folder.mkdir(parents=True)
     print(folder)
-    torch.manual_seed(val.test.SEED)
+    torch.manual_seed(SEED)
     torch.backends.cuda.matmul.allow_tf32 = False
-    data = dict(torch=torch.__version__, seed=val.test.SEED, gpu=torch.cuda.get_device_name())
+    data = dict(torch=torch.__version__, seed=SEED, gpu=torch.cuda.get_device_name())
     failed = []
 
     def record(label, fn, *args):

@@ -5,7 +5,10 @@ from datetime import datetime, timezone
 
 import torch
 
-from . import validate_cached_ops as val
+from ..testing.numerical import SEED, metrics
+from .load_extension import BUILD, load_extension
+
+from ..testing import cached_fixtures as val
 
 
 def experiment(name, rows):
@@ -62,7 +65,7 @@ def experiment(name, rows):
             assert all(torch.equal(x, z) for x, z in zip(xs, saved))
             row['output'] = y.data_ptr()
             row['sample'] = y.flatten()[:4].tolist()
-            row['check'] = val.test.metrics(y, val.reference(*xs, length, prefill))
+            row['check'] = metrics(y, val.reference(*xs, length, prefill))
             assert row['check']['status'] == 'PASS'
             assert last is None or not torch.equal(last, y)
             last = y.clone()
@@ -80,13 +83,13 @@ def experiment(name, rows):
 def main():
     if not __debug__:
         raise RuntimeError('Assertions required')
-    torch.manual_seed(val.test.SEED)
+    torch.manual_seed(SEED)
     torch.backends.cuda.matmul.allow_tf32 = False
-    val.test.load_extension()
-    folder = val.test.BUILD / 'cached_graph' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
+    load_extension()
+    folder = BUILD / 'cached_graph' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')
     folder.mkdir(parents=True)
     print(folder)
-    results = dict(torch=torch.__version__, gpu=torch.cuda.get_device_name(), seed=val.test.SEED)
+    results = dict(torch=torch.__version__, gpu=torch.cuda.get_device_name(), seed=SEED)
     failed = []
     for name in val.NAMES:
         rows = results[name] = []

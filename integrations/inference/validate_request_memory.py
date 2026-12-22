@@ -6,7 +6,7 @@ import torch
 from .backends import NativeCachedAttention
 from .engine import InferenceEngine
 from .model import DecoderModel
-from .validate_native_cached import CFG, DEVICE, tokens
+from ..testing.inference_support import CFG, DEVICE, tokens
 
 
 def sample(phase):

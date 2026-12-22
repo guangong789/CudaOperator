@@ -10,29 +10,8 @@ from torch import nn
 from .config import ModelConfig
 from .primitives import RMSNorm, RotaryEmbedding, SwiGLU, TokenIO
 
-SEED = 2026
-ATOL, RTOL = 1e-5, 1e-4
-
-
-def cpu64(x):
-    return x.to(device="cpu", dtype=torch.float64)
-
-
-def rotate_reference(x, positions, theta):
-    """Independent scalar angles and indexed pairs, also supporting signed offsets."""
-    x = cpu64(x)
-    b, _, n, d = x.shape
-    out = torch.empty_like(x)
-    for batch, ids in enumerate(positions.cpu().expand(b, n).tolist()):
-        for row, pos in enumerate(ids):
-            for i in range(d // 2):
-                angle = pos / theta ** (2 * i / d)
-                c, s = math.cos(angle), math.sin(angle)
-                j = i + d // 2
-                a, z = x[batch, :, row, i], x[batch, :, row, j]
-                out[batch, :, row, i] = a * c - z * s
-                out[batch, :, row, j] = z * c + a * s
-    return out
+from ..testing.numerical import SEED, ATOL, RTOL, cpu64
+from ..testing.attention_reference import rotate_reference
 
 
 class PrimitiveTests(TestCase):

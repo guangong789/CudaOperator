@@ -13,8 +13,12 @@ from unittest.mock import patch
 
 import torch
 
-from .benchmark import CFG, Case, engines, preflight, sample, tokens
-from .benchmark_timing import SEED, command, events, snapshot
+from .benchmark import Case, preflight, sample
+from ..testing.inference_support import CFG, tokens
+from ..testing.model_fixtures import engines
+from ..testing.numerical import SEED
+from ..tools.environment import command, snapshot
+from .benchmark_timing import events
 from .diagnose_inference import CAP, dispatcher
 from .runtime import RequestState
 from ..pytorch.load_extension import load_extension

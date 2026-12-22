@@ -2,11 +2,9 @@
 import argparse
 import hashlib
 import json
-import math
 import os
 import platform
 import statistics as stats
-import subprocess
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -14,12 +12,15 @@ from time import get_clock_info, perf_counter_ns as clock
 
 import torch
 
-if __package__:
-    from .correctness import ATOL, RTOL, SEED, make_inputs, metrics, reference_attention
-    from .load_extension import BUILD, load_extension
-else:
-    from correctness import ATOL, RTOL, SEED, make_inputs, metrics, reference_attention
-    from load_extension import BUILD, load_extension
+# Support the documented direct script entry as well as python -m.
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from integrations.testing.attention_reference import make_inputs, reference_attention
+from integrations.testing.numerical import ATOL, RTOL, SEED, metrics
+from integrations.tools.environment import command, snapshot
+from integrations.tools.summaries import describe
+from integrations.pytorch.load_extension import BUILD, load_extension
 
 
 SHAPES = [(1, 1, 16, 64), (1, 2, 64, 64), (2, 4, 256, 64), (4, 8, 1024, 64)]
@@ -45,13 +46,6 @@ def completion(fn, args, sync, count):
     fn(*args)
     sync()
     return clock() - start
-
-
-def describe(values):
-    median = stats.median(values)
-    return dict(median=median, mean=stats.fmean(values), min=min(values), max=max(values),
-                p95=sorted(values)[math.ceil(0.95 * len(values)) - 1],
-                stddev=stats.pstdev(values), mad=stats.median(abs(x - median) for x in values))
 
 
 def paired(paths, args, sync, measure, count, pairs):
@@ -105,17 +99,6 @@ def controls():
             loops[n].append(clock() - start)
     return dict(timer_ns=timer, timer_stats_ns=describe(timer), loop_total_ns=loops,
                 loop_ns_per_iteration={n: describe([t / n for t in xs]) for n, xs in loops.items()})
-
-
-def command(*args):
-    return subprocess.check_output(args, text=True).strip()
-
-
-def snapshot():
-    fields = ("index,name,driver_version,temperature.gpu,clocks.current.sm,"
-              "clocks.current.memory,power.draw,power.limit,memory.used,memory.total,utilization.gpu")
-    return dict(utc=datetime.now(timezone.utc).isoformat(),
-                gpu=command("nvidia-smi", "--query-gpu=" + fields, "--format=csv"))
 
 
 def regression(paths, sync):

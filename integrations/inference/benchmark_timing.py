@@ -2,28 +2,16 @@
 import argparse
 import json
 import platform
-import statistics as stats
 import sys
 from datetime import datetime, timezone
 from time import perf_counter_ns as clock, sleep
 
 import torch
 
-from ..pytorch.benchmark import command, snapshot
+from ..tools.environment import command, snapshot
+from ..tools.summaries import summarize
 from ..pytorch.load_extension import ROOT
-from .validate_primitives import SEED
-
-
-def summarize(rows):
-    result = {}
-    for key in rows[0]:
-        xs = [r[key] for r in rows]
-        m = stats.median(xs)
-        q = stats.quantiles(xs, n=100, method="inclusive")
-        result[key] = dict(n=len(xs), median=m, mean=stats.mean(xs), min=min(xs), max=max(xs),
-                           p25=q[24], p75=q[74], p95=q[94] if len(xs) >= 30 else None,
-                           mad=stats.median(abs(x-m) for x in xs))
-    return result
+from ..testing.numerical import SEED
 
 
 def events(stream, n=2):

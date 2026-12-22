@@ -6,41 +6,17 @@ from contextlib import ExitStack
 from dataclasses import asdict, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from unittest import TestCase
 from unittest.mock import patch
 
 import torch
-from torch.utils._python_dispatch import TorchDispatchMode
 
 from .backends import NativeCachedAttention, SDPAAttention
-from .config import ModelConfig
 from .engine import InferenceEngine
 from .model import DecoderModel
 from .runtime import RecoverableHostError, RequestState, RequestStatus
-from .validate_engine import greedy_reference
-from .validate_primitives import ATOL, RTOL, SEED, cpu64
-from ..pytorch.validate_cached_ops import metadata
-
-CFG = ModelConfig()
-DEVICE = torch.device("cuda:0")
-SIZE = 8448
-reject = TestCase().assertRaises
-
-
-def metrics(actual, reference):
-    assert actual.device == DEVICE and actual.dtype == torch.float32 and not actual.requires_grad
-    x, y = cpu64(actual), cpu64(reference)
-    assert x.shape == y.shape and torch.isfinite(y).all()
-    delta = (x - y).abs()
-    result = dict(max_abs=delta.max().item(), mean_abs=delta.mean().item(),
-                  violations=int((delta > ATOL + RTOL * y.abs()).sum()),
-                  nan=int(x.isnan().sum()), inf=int(x.isinf().sum()))
-    assert not (result["violations"] or result["nan"] or result["inf"]), result
-    return result
-
-
-def tokens(n):
-    return ((torch.arange(n, device=DEVICE) * 71 + 13) % CFG.vocab_size)[None]
+from ..testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, reject, tokens
+from ..testing.numerical import ATOL, RTOL, SEED
+from ..testing.dispatcher_trace import Trace
 
 
 def numerical(models, rows):
@@ -64,67 +40,6 @@ def numerical(models, rows):
     # Exercise inherited square native attention as well.
     ids = tokens(33)
     return metrics(models["split32"](ids), baseline(ids))
-
-
-class Trace(TorchDispatchMode):
-    """Record actual dispatcher arguments. Keep no activation tensors alive."""
-    def __init__(self, engine):
-        super().__init__()
-        self.engine = engine
-        self.calls, self.allocations, self.layout = [], [], []
-        self.sdpa = 0
-
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        out = func(*args, **(kwargs or {}))
-        name = func._schema.name
-        if name == "aten::empty" and out.shape == (SIZE,):
-            self.allocations.append(dict(**metadata(out), hot=self.engine._active is not None,
-                                         inference=out.is_inference()))
-        if "scaled_dot_product" in name:
-            self.sdpa += 1
-        if not name.startswith("cudaoperator::"):
-            return out
-        req = self.engine._active
-        ctx = req.active
-        i = len(ctx.written_layers) - 1
-        k, v, length = req.visible_storage(ctx, i)
-        q, keys, values = args[:3]
-        assert metadata(k) == metadata(keys) and metadata(v) == metadata(values)
-        assert req.stream == torch.cuda.current_stream()
-        split = name == "cudaoperator::split_kv_decode"
-        assert args[4 if split else 3] == length
-        ws = args[3] if split else None
-        if split:
-            assert ws is req.borrow_workspace(ctx)
-        self.calls.append(dict(op=name.split("::")[1], layer=i, length=length,
-                               q_len=q.size(2), splits=args[5] if split else None,
-                               ws=ws.data_ptr() if split else None, stream=req.stream.cuda_stream))
-        if i == 1 and self.layout:
-            self.layout[-1].update(cache_k=metadata(k), cache_v=metadata(v), q=metadata(q),
-                                   k=metadata(keys), v=metadata(values), output=metadata(out),
-                                   workspace=metadata(ws) if split else None)
-        return out
-
-    def hooks(self, stack):
-        # Layer 1 has nonzero K and V offsets. Capture V at the cache write boundary.
-        attn = self.engine.model.layers[1].attention
-        write = RequestState.write
-
-        def record_write(req, ctx, index, k, v):
-            if index == 1:
-                self.layout[-1]["v_raw"] = metadata(v)
-            write(req, ctx, index, k, v)
-
-        def rope(module, inputs, outputs):
-            self.layout[-1].update(pre_q=metadata(inputs[0]), pre_k=metadata(inputs[1]),
-                                   post_q=metadata(outputs[0]), post_k=metadata(outputs[1]))
-
-        stack.enter_context(patch.object(RequestState, "write", record_write))
-        stack.enter_context(attn.qkv.register_forward_hook(
-            lambda m, xs, y: self.layout.append(dict(fused=metadata(y)))))
-        stack.enter_context(attn.rope.register_forward_hook(rope))
-        stack.enter_context(attn.out_proj.register_forward_pre_hook(
-            lambda m, xs: self.layout[-1].update(merged=metadata(xs[0]))))
 
 
 def generation(models, report):

@@ -8,26 +8,15 @@ from unittest.mock import patch
 
 import torch
 from torch.nn import functional as F
-from torch.utils._python_dispatch import TorchDispatchMode
 
 from .backends import NativeAttention, ReferenceAttention, SDPAAttention
 from .config import ModelConfig
 from .model import DecoderModel
 from .runtime import RecoverableHostError, RequestState, RequestStatus
-from .validate_attention import reference_parts, storage
-from .validate_primitives import ATOL, RTOL, SEED, cpu64
-
-
-class ScalarReads(TorchDispatchMode):
-    """Count dispatcher-visible scalar extractions, not all possible synchronization."""
-
-    def __init__(self):
-        self.count = 0
-
-    def __torch_dispatch__(self, func, types, args=(), kwargs=None):
-        if func == torch.ops.aten._local_scalar_dense.default:
-            self.count += 1
-        return func(*args, **(kwargs or {}))
+from ..testing.attention_reference import reference_parts
+from ..testing.tensor_metadata import storage
+from ..testing.dispatcher_trace import ScalarReads
+from ..testing.numerical import ATOL, RTOL, SEED, cpu64
 
 
 class CachedTests(TestCase):

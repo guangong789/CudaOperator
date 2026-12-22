@@ -1,6 +1,5 @@
 """Run with python -m integrations.inference.validate_attention --device cpu|cuda."""
 import argparse
-import math
 import sys
 from dataclasses import replace
 from itertools import combinations
@@ -12,38 +11,9 @@ from torch.utils._python_dispatch import TorchDispatchMode
 from .attention import SelfAttention
 from .backends import NativeAttention, ReferenceAttention, SDPAAttention
 from .config import ModelConfig
-from .validate_primitives import ATOL, RTOL, SEED, cpu64, rotate_reference
-
-
-def reference_parts(model, x, ids):
-    """Three CPU FP64 projections and indexed head slices, independent of the fused path."""
-    cfg = model.config
-    c, d = cfg.hidden_size, cfg.head_dim
-    x = cpu64(x)
-    weight = cpu64(model.qkv.weight)
-    parts = []
-    for start in (0, c, 2 * c):
-        projected = x @ weight[start:start + c].T
-        heads = [projected[..., j:j + d] for j in range(0, c, d)]
-        parts.append(torch.stack(heads, dim=1))
-    q, k, v = parts
-    return (rotate_reference(q, ids, cfg.rope_theta),
-            rotate_reference(k, ids, cfg.rope_theta), v)
-
-
-def reference_output(model, q, k, v, causal):
-    # Each row only constructs logits for visible keys. No production mask or head merge.
-    b, h, n, d = q.shape
-    joined = q.new_empty(b, n, h * d)
-    for i in range(n):
-        end = i + 1 if causal else n
-        scores = (q[:, :, i:i + 1] * k[:, :, :end]).sum(-1) / math.sqrt(d)
-        weights = (scores - scores.amax(-1, keepdim=True)).exp()
-        weights /= weights.sum(-1, keepdim=True)
-        row = (weights.unsqueeze(-1) * v[:, :, :end]).sum(-2)
-        for head in range(h):
-            joined[:, i, head * d:(head + 1) * d] = row[:, head]
-    return joined @ cpu64(model.out_proj.weight).T
+from ..testing.numerical import ATOL, RTOL, SEED, cpu64
+from ..testing.attention_reference import reference_parts, reference_output
+from ..testing.tensor_metadata import storage
 
 
 class LayoutTrace(TorchDispatchMode):
@@ -60,10 +30,6 @@ class LayoutTrace(TorchDispatchMode):
         if func._schema.name == "cudaoperator::flash_attention":
             self.native = args[:3]
         return out
-
-
-def storage(x):
-    return x.untyped_storage().data_ptr()
 
 
 class AttentionTests(TestCase):

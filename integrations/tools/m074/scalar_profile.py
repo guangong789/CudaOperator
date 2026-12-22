@@ -1,6 +1,6 @@
 def run():
     from integrations.inference.ablation import setup, call
-    from integrations.inference.validate_native_cached import tokens
+    from integrations.testing.inference_support import tokens
     import torch, json
     from torch.profiler import profile, ProfilerActivity
     with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():

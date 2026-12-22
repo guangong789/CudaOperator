@@ -10,22 +10,10 @@ from .config import ModelConfig
 from .engine import GenerationResult, InferenceEngine
 from .model import DecoderModel
 from .runtime import RecoverableHostError, RequestStatus
-from .validate_attention import storage
-from .validate_cached import ScalarReads
-from .validate_primitives import ATOL, RTOL, SEED, cpu64
-
-
-def greedy_reference(model, prompt, budget):
-    """Use the complete prefix on every step, with no request or KV state."""
-    p = prompt.size(1)
-    history = prompt.new_empty(1, p + budget)
-    history[:, :p] = prompt
-    scores = []
-    for end in range(p, p + budget):
-        logits = model(history[:, :end], last_token_only=True)
-        history[:, end] = logits[:, 0].argmax(dim=-1)
-        scores.append(cpu64(logits))
-    return tuple(history[0, p:].tolist()), scores
+from ..testing.tensor_metadata import storage
+from ..testing.inference_support import greedy_reference
+from ..testing.dispatcher_trace import ScalarReads
+from ..testing.numerical import ATOL, RTOL, SEED, cpu64
 
 
 class EngineTests(TestCase):

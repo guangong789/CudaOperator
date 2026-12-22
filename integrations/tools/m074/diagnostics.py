@@ -5,7 +5,7 @@ def run():
     import torch
     from integrations.inference.ablation import CASES, setup, call
     from integrations.inference.benchmark_timing import events
-    from integrations.inference.validate_native_cached import tokens
+    from integrations.testing.inference_support import tokens
 
     def report(**kw):
         print(json.dumps(kw), flush=True)

@@ -11,8 +11,8 @@ import torch
 from .backends import NativeAttention, ReferenceAttention, SDPAAttention
 from .config import ModelConfig
 from .model import DecoderModel
-from .validate_attention import reference_output, reference_parts
-from .validate_primitives import ATOL, RTOL, SEED, cpu64
+from ..testing.attention_reference import reference_output, reference_parts
+from ..testing.numerical import ATOL, RTOL, SEED, cpu64
 
 
 def norm64(x, weight, eps):

@@ -3,12 +3,12 @@ from functools import partial
 
 import torch
 
-from .benchmark import engines
-from .benchmark_timing import ROOT, SEED
+from ..testing.model_fixtures import engines
+from ..testing.numerical import SEED
 from .engine import GenerationResult, InferenceEngine
 from .model import DecoderModel
 from .runtime import RecoverableHostError, RequestState, RequestStatus, _index
-from ..pytorch.load_extension import load_extension
+from ..pytorch.load_extension import ROOT, load_extension
 
 ROOT_C = ROOT / "out/integrations/inference/m074c"
 CASES = ((31, 1), (31, 16), (512, 64), (31, 256), (1792, 256))

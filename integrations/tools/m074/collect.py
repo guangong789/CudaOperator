@@ -100,7 +100,9 @@ def run(stage, dest):
 
 def smoke():
     import torch
-    from integrations.inference.validate_ablation import setup, tokens, greedy_reference, inspect_run
+    from integrations.inference.ablation import setup
+    from integrations.testing.inference_support import tokens, greedy_reference
+    from integrations.inference.validate_ablation import inspect_run
     with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode():
         paths=setup()
         ids=tokens(31)

@@ -7,8 +7,8 @@ import torch
 
 from .engine import InferenceEngine
 from .runtime import RecoverableHostError, RequestState, RequestStatus
-from .validate_cached import ScalarReads
-from .validate_native_cached import CFG, DEVICE, SIZE, metrics, reject, tokens
+from ..testing.dispatcher_trace import ScalarReads
+from ..testing.inference_support import CFG, DEVICE, SIZE, metrics, reject, tokens
 
 
 def request(capacity=8, config=CFG):

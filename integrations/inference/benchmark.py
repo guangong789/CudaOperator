@@ -10,14 +10,13 @@ from unittest.mock import patch
 
 import torch
 
-from .backends import NativeCachedAttention, SDPAAttention
+from ..testing.dispatcher_trace import Trace
+
+from ..testing.model_fixtures import engines
 from .benchmark_timing import events, execute, summarize
-from .engine import InferenceEngine
-from .model import DecoderModel
 from .runtime import RequestState, RequestStatus
-from .validate_engine import greedy_reference
-from .validate_native_cached import CFG, DEVICE, SIZE, Trace, metrics, tokens
-from .validate_primitives import ATOL, RTOL
+from ..testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, tokens
+from ..testing.numerical import ATOL, RTOL
 from ..pytorch.load_extension import BUILD, load_extension
 
 
@@ -32,19 +31,6 @@ class Case:
         if self.level == "decode":
             return self.prompt + 1
         return self.prompt + max(0, self.budget - 1)
-
-
-def engines():
-    sdpa = DecoderModel(CFG, SDPAAttention()).to(DEVICE).eval()
-    paths = {"sdpa": InferenceEngine(sdpa)}
-    for name, algo, splits in (("c1", "c1_v2", None), ("s32", "split_kv", 32)):
-        backend = NativeCachedAttention(decode_algorithm=algo, num_splits=splits)
-        model = DecoderModel(CFG, backend).to(DEVICE).eval()
-        model.load_state_dict(sdpa.state_dict())
-        for a, b in zip(model.buffers(), sdpa.buffers(), strict=True):
-            assert torch.equal(a, b)  # RoPE buffers are non-persistent.
-        paths[name] = InferenceEngine(model)
-    return paths
 
 
 def prepare(engine, case, ids, capacity):

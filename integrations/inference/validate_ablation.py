@@ -1,7 +1,6 @@
 """Separate contract, lifetime and continuous Nsight captures. No formal timing."""
 import json
 import sys
-import weakref
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -9,9 +8,8 @@ import torch
 
 from .ablation import CASES, call, setup
 from .runtime import RecoverableHostError, RequestState, RequestStatus
-from .validate_engine import greedy_reference
-from .validate_native_cached import CFG, DEVICE, Trace, metrics, reject, tokens
-from .validate_system import check_dispatch
+from ..testing.inference_support import CFG, DEVICE, greedy_reference, metrics, reject, tokens
+from ..testing.dispatcher_trace import Trace, check_dispatch
 
 
 def emit(**row):

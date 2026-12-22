@@ -3,7 +3,6 @@ import argparse
 import json
 import platform
 import sys
-from collections import Counter
 from contextlib import ExitStack
 from dataclasses import asdict
 from datetime import datetime, timezone
@@ -12,13 +11,14 @@ from unittest.mock import patch
 
 import torch
 
+from ..testing.dispatcher_trace import Trace, check_dispatch
+
 from .backends import NativeCachedAttention, SDPAAttention
 from .engine import InferenceEngine
 from .model import DecoderModel
 from .runtime import RequestState, RequestStatus
-from .validate_engine import greedy_reference
-from .validate_native_cached import CFG, DEVICE, Trace, metrics, tokens
-from .validate_primitives import ATOL, RTOL, SEED, cpu64
+from ..testing.inference_support import CFG, DEVICE, greedy_reference, metrics, tokens
+from ..testing.numerical import ATOL, RTOL, SEED, cpu64
 
 MATRIX = ((1, 32), (17, 64), (31, 128), (127, 64), (511, 64), (1024, 32), (1984, 64))
 
@@ -260,21 +260,6 @@ def greedy(report, models):
     print(report["margin_summary"])
     report["eos"] = controlled_eos(engines)
     assert all(run["generated_token_ids"] == run["expected"] for run in runs)
-
-
-def check_dispatch(name, trace, generated):
-    counts = Counter(call["op"] for call in trace.calls)
-    if name == "sdpa":
-        assert not counts
-    else:
-        decode = "cached_decode" if name == "c1" else "split_kv_decode"
-        expected = ["cached_prefill"] * CFG.num_layers if generated else []
-        expected += [decode] * (CFG.num_layers * max(generated - 1, 0))
-        assert [call["op"] for call in trace.calls] == expected and not trace.sdpa
-        if name.startswith("s") and generated > 1:
-            ptrs = {c["ws"] for c in trace.calls if c["op"] == decode}
-            assert len(ptrs) == 1 and None not in ptrs
-    return counts
 
 
 def controlled_eos(engines):

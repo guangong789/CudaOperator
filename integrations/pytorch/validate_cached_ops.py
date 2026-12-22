@@ -4,26 +4,23 @@ from datetime import datetime, timezone
 
 import torch
 
-if __package__:
-    from . import correctness as test
-else:
-    import correctness as test
+# Support the documented direct script entry as well as python -m.
+if not __package__:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+
+from integrations.testing.tensor_metadata import metadata
+from integrations.testing.cached_fixtures import (
+    NAMES, check_output, check_scratch, inputs, reference, scratch,
+)
+from integrations.testing.numerical import ATOL, RTOL, SEED, metrics, summarize_reference
+from integrations.pytorch.load_extension import BUILD, load_extension
 
 
 LENGTHS = (1, 2, 15, 16, 17, 31, 32, 33, 63, 64, 65, 127, 128, 129, 511, 512, 513, 1024, 2047, 2048)
 SPLITS = (2, 3, 4, 7, 8, 16, 31, 32)
-NAMES = ("cached_prefill", "cached_decode", "split_kv_decode")
-PAD, SENTINEL = 33, -123456.
 OPS = torch.ops.cudaoperator
-
-
-def storage(x):
-    return x.untyped_storage().data_ptr()
-
-
-def metadata(x):
-    return dict(shape=list(x.shape), stride=list(x.stride()), offset=x.storage_offset(),
-                storage=storage(x), ptr=x.data_ptr(), contiguous=x.is_contiguous())
 
 
 def version(x):
@@ -35,49 +32,6 @@ def version(x):
         assert "version counter" in str(exc)
         return None
     raise AssertionError("Inference tensor exposed a version counter")
-
-
-def inputs(h, t, length, capacity, mode="random"):
-    # Layer 1 of a physical [layers,2,1,H,P,D] cache. Both views have offsets.
-    cache = torch.empty(2, 2, 1, h, capacity, 64, device="cuda").normal_()
-    k, v = cache[1].unbind(0)
-    q = torch.randn(2, h, t, 64, device="cuda")[1:]
-    if t == 1:
-        q = q.as_strided(q.shape, (3*h*64, 64, 3*h*64, 1))
-    if mode == "high":
-        q.zero_()[..., 0] = 8
-        k.zero_()[..., 0] = 1000 + torch.arange(capacity, device=q.device) % 8
-    if mode == "uneven":
-        q.zero_()
-        k.zero_()
-        v.zero_()[:, :, 2:length].fill_(10)
-    for x in (q, k, v):
-        assert x.is_contiguous() and x.storage_offset() > 0
-        assert x.data_ptr() == storage(x) + x.storage_offset()*x.element_size()
-    assert storage(k) == storage(v) and k.data_ptr() + k.nbytes == v.data_ptr()
-    return q, k, v
-
-
-def reference(q, k, v, length, prefill):
-    # The existing FP64 oracle masks only square prefill. Decode sees every valid key.
-    return test.reference_attention(q, k[:, :, :length], v[:, :, :length], prefill, torch.float64)
-
-
-def check_output(out, q, *others):
-    assert out.shape == q.shape and out.dtype == q.dtype and out.device == q.device
-    assert out.is_contiguous() and out.storage_offset() == 0 and not out.requires_grad
-    assert all(storage(out) != storage(x) for x in (q, *others))
-
-
-def scratch(h):
-    base = torch.full((2*PAD + h*32*66,), SENTINEL, device="cuda")
-    return base, base[PAD:-PAD]
-
-
-def check_scratch(before, after, h, s):
-    end = PAD + h*s*66
-    assert torch.equal(before[:PAD], after[:PAD]) and torch.equal(before[end:], after[end:])
-    assert not torch.equal(before[PAD:end], after[PAD:end])
 
 
 def numeric(rows):
@@ -125,7 +79,7 @@ def run_case(rows, name, s, q, k, v, length, ref, mode):
             check_output(out, *xs)
         assert all(torch.equal(a, b) for a, b in zip(xs, saved))
         assert versions == [version(x) for x in xs]
-        result = test.metrics(out, ref)
+        result = metrics(out, ref)
         row = dict(id=len(rows), op=name, H=h, T=t, L=length, P=capacity, S=s,
                    mode=mode, poison=poison, checks={name: result},
                    layout={n: metadata(x) for n, x in zip(("q", "k", "v", "out"), (*xs, out))})
@@ -159,7 +113,7 @@ def mutation_modes():
                 else:
                     assert not forbidden
                     check_scratch(saved, base, 4, 7)
-                    assert test.metrics(out, reference(*xs, 17, False))["status"] == "PASS"
+                    assert metrics(out, reference(*xs, 17, False))["status"] == "PASS"
                 after = [version(x) for x in (*xs, ws)]
                 assert before[:3] == after[:3]
                 assert all(torch.equal(x, old) for x, old in zip(xs, old_inputs))
@@ -222,7 +176,7 @@ def negative_cases():
     reject("decode negative", OPS.cached_decode, q, k, torch._neg_view(v), 17)
     # Recover with an exactly sized, offset view.
     y = split(q, k, v, w[:required], 17, 2)
-    assert test.metrics(y, reference(q, k, v, 17, False))["status"] == "PASS"
+    assert metrics(y, reference(q, k, v, 17, False))["status"] == "PASS"
     return rejected
 
 
@@ -246,7 +200,7 @@ def stream_reuse():
         for length, s in ((33, 32), (17, 8), (512, 2), (129, 16), (33, 32)):
             enqueue(a if length == 33 else inputs(4, 1, length, 2048), length, s)
         # Four layer views of a single cache, all at the same decode position.
-        rng = torch.Generator(device="cuda").manual_seed(test.SEED)
+        rng = torch.Generator(device="cuda").manual_seed(SEED)
         layers = torch.randn(4, 2, 1, 4, 65, 64, device="cuda", generator=rng)
         for layer in layers.unbind():
             query = torch.randn(1, 4, 1, 64, device="cuda", generator=rng)
@@ -257,12 +211,12 @@ def stream_reuse():
     stream.synchronize()
     assert ws._version == start + len(pending)
     ref = reference(q, k, v, 17, True)
-    assert test.metrics(prefill, ref)["status"] == "PASS"
-    assert test.metrics(decode, ref[:, :, -1:])["status"] == "PASS"
+    assert metrics(prefill, ref)["status"] == "PASS"
+    assert metrics(decode, ref[:, :, -1:])["status"] == "PASS"
     errors = []
     for xs, length, s, before, after, y in pending:
         check_scratch(before, after, 4, s)
-        result = test.metrics(y, reference(*xs, length, False))
+        result = metrics(y, reference(*xs, length, False))
         assert result["status"] == "PASS", result
         errors.append((length, s, result["max_abs"]))
     assert torch.equal(pending[0][-1], pending[4][-1])
@@ -273,15 +227,15 @@ def stream_reuse():
 def main():
     if not __debug__:
         raise RuntimeError("Run without -O so validation assertions are enabled")
-    torch.manual_seed(test.SEED)
+    torch.manual_seed(SEED)
     torch.backends.cuda.matmul.allow_tf32 = False
-    module = test.load_extension()
-    assert module is test.load_extension()
-    directory = test.BUILD / "cached_ops" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+    module = load_extension()
+    assert module is load_extension()
+    directory = BUILD / "cached_ops" / datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     directory.mkdir(parents=True)
     print("Results", directory)
-    report = dict(torch=torch.__version__, device=torch.cuda.get_device_name(), seed=test.SEED,
-                  atol=test.ATOL, rtol=test.RTOL, schemas={}, cases=[], status="FAIL")
+    report = dict(torch=torch.__version__, device=torch.cuda.get_device_name(), seed=SEED,
+                  atol=ATOL, rtol=RTOL, schemas={}, cases=[], status="FAIL")
     try:
         for name in NAMES:
             schema = getattr(OPS, name).default._schema
@@ -302,7 +256,7 @@ def main():
                 numeric(report["cases"])
         report["summary"] = {}
         for name in NAMES:
-            summary = test.summarize_reference(report["cases"], name)
+            summary = summarize_reference(report["cases"], name)
             for key in ("actual_nan", "actual_inf"):
                 summary[key] = sum(r["checks"][name][key] for r in report["cases"] if r["op"] == name)
             report["summary"][name] = summary

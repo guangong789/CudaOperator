@@ -7,13 +7,18 @@ import traceback
 import torch
 from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
-if __package__:
-    from . import correctness as test, fake_registration
-else:
-    import correctness as test
-    import fake_registration
+if not __package__:
+    import sys
+    from pathlib import Path
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-ROOT = test.BUILD / "m06"
+from integrations.pytorch import fake_registration
+from integrations.pytorch.load_extension import BUILD, load_extension
+from integrations.testing.attention_reference import make_inputs
+from integrations.testing.numerical import ATOL, RTOL, SEED, metrics
+from integrations.testing.tensor_metadata import abstract_metadata as metadata
+
+ROOT = BUILD / "m06"
 OP = torch.ops.cudaoperator.flash_attention
 LENGTHS = (1, 16, 17, 33, 128, 257)
 
@@ -22,11 +27,6 @@ def f(q, k, v, causal):
     x = q * 2
     y = torch.ops.cudaoperator.flash_attention(x, k, v, causal)
     return y + 1
-
-
-def metadata(t):
-    return dict(shape=list(t.shape), stride=list(t.stride()), device=str(t.device),
-                dtype=str(t.dtype), offset=t.storage_offset(), type=type(t).__name__)
 
 
 def negative_check(x, direct, result):
@@ -44,7 +44,7 @@ def negative_check(x, direct, result):
             if not isinstance(x, FakeTensor):
                 plain = -x
                 torch.testing.assert_close(out, OP(plain, plain, plain, False),
-                                           atol=test.ATOL, rtol=test.RTOL)
+                                           atol=ATOL, rtol=RTOL)
     assert result["direct"] != "accepted"
 
 
@@ -85,8 +85,8 @@ def fake_checks(result):
         result["fake_negative"] = {}
         negative_check(x, fake_registration.flash_attention_fake, result["fake_negative"])
     result["real_negative"] = {}
-    negative_check(test.make_inputs((2, 4, 33, 64), "random", test.SEED)[0],
-                   test.load_extension().flash_attention, result["real_negative"])
+    negative_check(make_inputs((2, 4, 33, 64), "random", SEED)[0],
+                   load_extension().flash_attention, result["real_negative"])
     assert (result["fake_negative"]["dispatcher"] == "accepted") == (
         result["real_negative"]["dispatcher"] == "accepted")
 
@@ -130,7 +130,7 @@ def validate(label, result):
         cases = [(n, causal) for n in LENGTHS for causal in (False, True)]
     for n, causal in cases:
         offset = label in ("eager", "inductor") and n in (33, 257)
-        xs = test.make_inputs((2, 4, n, 64), "offset" if offset else "random", test.SEED)
+        xs = make_inputs((2, 4, n, 64), "offset" if offset else "random", SEED)
         row = dict(n=n, causal=causal, offsets=[x.storage_offset() for x in xs])
         rows.append(row)
         if offset:
@@ -140,7 +140,7 @@ def validate(label, result):
         ref = f(*xs, causal)
         out = compiled(*xs, causal)
         assert metadata(out) == metadata(ref)
-        row.update(test.metrics(out, ref))
+        row.update(metrics(out, ref))
         if dynamic or label == "inspection":
             row["captures"] = len(graphs)
         print(label, n, causal, row["status"], row["max_abs"], row.get("captures"))
@@ -157,8 +157,8 @@ def main():
     torch._dynamo.config.suppress_errors = False
     torch.backends.cuda.matmul.allow_tf32 = False
     torch._logging.set_logs(recompiles=True, output_code=True)
-    report = dict(torch=torch.__version__, gpu=torch.cuda.get_device_name(), seed=test.SEED,
-                  cuda=torch.version.cuda, atol=test.ATOL, rtol=test.RTOL,
+    report = dict(torch=torch.__version__, gpu=torch.cuda.get_device_name(), seed=SEED,
+                  cuda=torch.version.cuda, atol=ATOL, rtol=RTOL,
                   schema=str(OP.default._schema), stages={})
     for label in ("fake", "inspection", "eager", "inductor", "dynamic"):
         result = report["stages"][label] = {}
