@@ -12,10 +12,6 @@ from time import get_clock_info, perf_counter_ns as clock
 
 import torch
 
-# Support the documented direct script entry as well as python -m.
-if not __package__:
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
 from integrations.testing.attention_reference import make_inputs, reference_attention
 from integrations.testing.numerical import ATOL, RTOL, SEED, metrics
 from integrations.tools.environment import command, snapshot

@@ -15,10 +15,7 @@ import torch
 from torch.nn.attention import SDPBackend, sdpa_kernel
 from torch.nn.functional import scaled_dot_product_attention
 
-if __package__:
-    from . import device_benchmark as dev
-else:
-    import device_benchmark as dev
+from . import device_benchmark as dev
 
 host = dev.host
 BATCH = {64: 20, 256: 10, 1024: 5, 2048: 3}

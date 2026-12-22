@@ -6,13 +6,12 @@ from datetime import datetime, timezone
 
 import torch
 
-from ..testing.numerical import SEED, metrics
-from .load_extension import BUILD
+from ...testing.numerical import SEED, metrics
+from ..load_extension import BUILD, load_extension
 from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
-from . import fake_registration
-from ..testing import cached_fixtures as val
-from ..testing.tensor_metadata import abstract_metadata as metadata, storage
+from ...testing import cached_fixtures as val
+from ...testing.tensor_metadata import abstract_metadata as metadata, storage
 
 ops = torch.ops.cudaoperator
 L, H, P = 33, 4, 2048
@@ -27,6 +26,7 @@ def args_for(name):
 
 
 def fake_checks():
+    from .. import fake_registration
     importlib.reload(fake_registration)
     results = {}
     mode = FakeTensorMode(allow_fallback_kernels=False)
@@ -222,6 +222,7 @@ def varying(dynamic):
 
 
 def main():
+    load_extension()
     if not __debug__:
         raise RuntimeError('Assertions required')
     folder = BUILD / 'cached_compiler' / datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%S%fZ')

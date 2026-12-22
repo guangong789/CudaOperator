@@ -19,10 +19,10 @@ def load_extension():
     return load(
         name="cudaoperator_flash_attention",
         sources=[
-            str(INTEGRATION / "binding.cpp"),
-            str(INTEGRATION / "flash_attention_adapter.cpp"),
-            str(INTEGRATION / "registration.cpp"),
-            str(INTEGRATION / "cached_attention_adapter.cpp"),
+            str(INTEGRATION / "csrc" / "binding.cpp"),
+            str(INTEGRATION / "csrc" / "flash_attention_adapter.cpp"),
+            str(INTEGRATION / "csrc" / "registration.cpp"),
+            str(INTEGRATION / "csrc" / "cached_attention_adapter.cpp"),
             str(ROOT / "flash_attention" / "flash_attention_v1.cu"),
             str(ROOT / "flash_attention" / "flash_attention_v2.cu"),
             str(ROOT / "flash_attention" / "flash_attention_cached.cu"),

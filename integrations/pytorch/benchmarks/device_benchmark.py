@@ -12,10 +12,7 @@ from pathlib import Path
 
 import torch
 
-if __package__:
-    from . import benchmark as host
-else:
-    import benchmark as host
+from . import benchmark as host
 
 ROOT = host.BUILD / "m05d"
 NATIVE = ROOT / "native" / "bm_flash_attention"
@@ -145,7 +142,8 @@ def execute(suite):
                   compiler=host.command("c++", "--version").splitlines()[0], nvcc=host.command("nvcc", "--version"),
                   gpu=torch.cuda.get_device_name(), capability=torch.cuda.get_device_capability(),
                   extension=module.__file__, extension_sha256=sha(module.__file__),
-                  scripts={p.name: sha(p) for p in Path(__file__).parent.glob("*.py")},
+                  scripts={p.relative_to(Path(__file__).parents[1]).as_posix(): sha(p)
+                           for p in Path(__file__).parents[1].rglob("*.py")},
                   build_ninja=(host.BUILD / "build.ninja").read_text(), stream=stream.cuda_stream,
                   precision="FP32 BHND D64", tf32=torch.backends.cuda.matmul.allow_tf32,
                   autocast=torch.is_autocast_enabled("cuda"), grad=torch.is_grad_enabled(),

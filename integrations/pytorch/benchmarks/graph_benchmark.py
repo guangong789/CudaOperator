@@ -5,10 +5,7 @@ from time import perf_counter_ns as clock
 
 import torch
 
-if __package__:
-    from . import device_benchmark as dev
-else:
-    import device_benchmark as dev
+from . import device_benchmark as dev
 
 host = dev.host
 

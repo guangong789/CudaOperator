@@ -7,19 +7,12 @@ import traceback
 import torch
 from torch._subclasses.fake_tensor import FakeTensor, FakeTensorMode
 
-if not __package__:
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
-
-from integrations.pytorch import fake_registration
 from integrations.pytorch.load_extension import BUILD, load_extension
 from integrations.testing.attention_reference import make_inputs
 from integrations.testing.numerical import ATOL, RTOL, SEED, metrics
 from integrations.testing.tensor_metadata import abstract_metadata as metadata
 
 ROOT = BUILD / "m06"
-OP = torch.ops.cudaoperator.flash_attention
 LENGTHS = (1, 16, 17, 33, 128, 257)
 
 
@@ -34,7 +27,7 @@ def negative_check(x, direct, result):
     bad = torch._neg_view(x)
     result["is_neg"] = bad.is_neg()
     assert bad.is_neg()
-    for name, fn in (("direct", direct), ("dispatcher", OP)):
+    for name, fn in (("direct", direct), ("dispatcher", torch.ops.cudaoperator.flash_attention)):
         try:
             out = fn(bad, bad, bad, False)
         except RuntimeError as exc:
@@ -43,12 +36,13 @@ def negative_check(x, direct, result):
             result[name] = "accepted"
             if not isinstance(x, FakeTensor):
                 plain = -x
-                torch.testing.assert_close(out, OP(plain, plain, plain, False),
+                torch.testing.assert_close(out, torch.ops.cudaoperator.flash_attention(plain, plain, plain, False),
                                            atol=ATOL, rtol=RTOL)
     assert result["direct"] != "accepted"
 
 
 def fake_checks(result):
+    from .. import fake_registration
     importlib.reload(fake_registration)
     result.update(valid=[], rejected={})
     with FakeTensorMode(allow_fallback_kernels=False):
@@ -58,7 +52,7 @@ def fake_checks(result):
         for offset in (False, True):
             xs = [make((3, 4, 33, 64))[1:] if offset else make() for _ in range(3)]
             for causal in (False, True):
-                y = OP(*xs, causal)
+                y = torch.ops.cudaoperator.flash_attention(*xs, causal)
                 assert isinstance(y, FakeTensor)
                 assert metadata(y) == metadata(torch.empty_like(xs[0]))
                 assert bool(xs[0].storage_offset()) == offset and y.storage_offset() == 0
@@ -77,7 +71,7 @@ def fake_checks(result):
         for name, bad in invalid.items():
             args = (x, bad, x) if name in ("shape", "mixed_device") else (bad,) * 3
             try:
-                OP(*args, False)
+                torch.ops.cudaoperator.flash_attention(*args, False)
             except RuntimeError as exc:
                 result["rejected"][name] = str(exc).splitlines()[0]
             else:
@@ -93,7 +87,7 @@ def fake_checks(result):
 
 def inspect_graph(gm, examples, graphs, label):
     nodes = list(gm.graph.nodes)
-    custom, = [n for n in nodes if n.target in (OP, OP.default)]
+    custom, = [n for n in nodes if n.target in (torch.ops.cudaoperator.flash_attention, torch.ops.cudaoperator.flash_attention.default)]
     mul, k, v, causal = custom.args
     add, = custom.users
     assert mul.target == operator.mul and mul.args[1] == 2
@@ -135,7 +129,7 @@ def validate(label, result):
         rows.append(row)
         if offset:
             assert all(row["offsets"])
-            row["offset_native_output"] = metadata(OP(*xs, causal))
+            row["offset_native_output"] = metadata(torch.ops.cudaoperator.flash_attention(*xs, causal))
             assert row["offset_native_output"]["offset"] == 0
         ref = f(*xs, causal)
         out = compiled(*xs, causal)
@@ -153,13 +147,14 @@ def validate(label, result):
 
 @torch.no_grad()
 def main():
+    load_extension()
     ROOT.mkdir(parents=True, exist_ok=True)
     torch._dynamo.config.suppress_errors = False
     torch.backends.cuda.matmul.allow_tf32 = False
     torch._logging.set_logs(recompiles=True, output_code=True)
     report = dict(torch=torch.__version__, gpu=torch.cuda.get_device_name(), seed=SEED,
                   cuda=torch.version.cuda, atol=ATOL, rtol=RTOL,
-                  schema=str(OP.default._schema), stages={})
+                  schema=str(torch.ops.cudaoperator.flash_attention.default._schema), stages={})
     for label in ("fake", "inspection", "eager", "inductor", "dynamic"):
         result = report["stages"][label] = {}
         print("Stage", label, flush=True)

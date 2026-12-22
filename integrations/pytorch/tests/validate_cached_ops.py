@@ -1,14 +1,8 @@
-"""Eager CUDA dispatcher acceptance. Run with python -m integrations.pytorch.validate_cached_ops."""
+"""Eager CUDA dispatcher acceptance. Run with python -m integrations.pytorch.tests.validate_cached_ops."""
 import json
 from datetime import datetime, timezone
 
 import torch
-
-# Support the documented direct script entry as well as python -m.
-if not __package__:
-    import sys
-    from pathlib import Path
-    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
 from integrations.testing.tensor_metadata import metadata
 from integrations.testing.cached_fixtures import (
