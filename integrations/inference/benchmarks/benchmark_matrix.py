@@ -14,14 +14,14 @@ from unittest.mock import patch
 import torch
 
 from .benchmark import Case, preflight, sample
-from ..testing.inference_support import CFG, tokens
-from ..testing.model_fixtures import engines
-from ..testing.numerical import SEED
-from ..tools.environment import command, snapshot
+from ...testing.inference_support import CFG, tokens
+from ...testing.model_fixtures import engines
+from ...testing.numerical import SEED
+from ...tools.environment import command, snapshot
 from .benchmark_timing import events
 from .diagnose_inference import CAP, dispatcher
-from .runtime import RequestState
-from ..pytorch.load_extension import load_extension
+from ..runtime import RequestState
+from ...pytorch.load_extension import load_extension
 
 PREFILL = (1, 16, 31, 64, 128, 256, 512, 1024, 2048)
 DECODE = (2, 16, 32, 64, 128, 256, 512, 1024, 1536, 2048)
@@ -125,7 +125,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
     stream = torch.cuda.Stream(device=0)
     assert stream != torch.cuda.default_stream()
-    sources = {f.name: hashlib.sha256(f.read_bytes()).hexdigest() for f in Path(__file__).parent.glob("*.py")}
+    sources = {f.relative_to(Path(__file__).parents[1]).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in Path(__file__).parents[1].rglob("*.py")}
     report = dict(argv=sys.argv, git=command("git", "rev-parse", "HEAD"), sha256=sources,
                   start=snapshot(), python=platform.python_version(), torch=torch.__version__,
                   cuda=torch.version.cuda, seed=SEED, capacity=CAP, stream=stream.cuda_stream,

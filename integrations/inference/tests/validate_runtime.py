@@ -6,8 +6,8 @@ from unittest import TestCase, TextTestRunner, defaultTestLoader
 
 import torch
 
-from .config import ModelConfig
-from .runtime import RequestState, RequestStatus, StaticKVCache
+from ..config import ModelConfig
+from ..runtime import RequestState, RequestStatus, StaticKVCache
 
 
 CFG = ModelConfig()

@@ -1,5 +1,5 @@
 def run():
-    from integrations.inference.ablation import setup, call
+    from integrations.inference.experiments.ablation import setup, call
     from integrations.testing.inference_support import tokens
     import torch, json
     from torch.profiler import profile, ProfilerActivity

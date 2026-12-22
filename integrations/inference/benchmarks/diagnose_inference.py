@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 import torch
 
-from ..testing.model_fixtures import engines
+from ...testing.model_fixtures import engines
 from .benchmark import Case, prepare, check_result, preflight, sample
-from ..testing.numerical import SEED
-from ..tools.environment import snapshot, command
+from ...testing.numerical import SEED
+from ...tools.environment import snapshot, command
 from .benchmark_timing import events
-from ..testing.inference_support import metrics, tokens, SIZE
-from ..pytorch.load_extension import load_extension
+from ...testing.inference_support import metrics, tokens, SIZE
+from ...pytorch.load_extension import load_extension
 
 CAP = 2048
 

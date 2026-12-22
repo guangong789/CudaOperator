@@ -8,11 +8,11 @@ from unittest import TestCase, TextTestRunner, defaultTestLoader
 
 import torch
 
-from .backends import NativeAttention, ReferenceAttention, SDPAAttention
-from .config import ModelConfig
-from .model import DecoderModel
-from ..testing.attention_reference import reference_output, reference_parts
-from ..testing.numerical import ATOL, RTOL, SEED, cpu64
+from ..backends import NativeAttention, ReferenceAttention, SDPAAttention
+from ..config import ModelConfig
+from ..model import DecoderModel
+from ...testing.attention_reference import reference_output, reference_parts
+from ...testing.numerical import ATOL, RTOL, SEED, cpu64
 
 
 def norm64(x, weight, eps):

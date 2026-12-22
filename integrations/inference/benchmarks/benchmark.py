@@ -10,14 +10,14 @@ from unittest.mock import patch
 
 import torch
 
-from ..testing.dispatcher_trace import Trace
+from ...testing.dispatcher_trace import Trace
 
-from ..testing.model_fixtures import engines
+from ...testing.model_fixtures import engines
 from .benchmark_timing import events, execute, summarize
-from .runtime import RequestState, RequestStatus
-from ..testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, tokens
-from ..testing.numerical import ATOL, RTOL
-from ..pytorch.load_extension import BUILD, load_extension
+from ..runtime import RequestState, RequestStatus
+from ...testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, tokens
+from ...testing.numerical import ATOL, RTOL
+from ...pytorch.load_extension import BUILD, load_extension
 
 
 @dataclass(frozen=True)

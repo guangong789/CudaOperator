@@ -5,10 +5,10 @@ from unittest.mock import patch
 
 import torch
 
-from .engine import InferenceEngine
-from .runtime import RecoverableHostError, RequestState, RequestStatus
-from ..testing.dispatcher_trace import ScalarReads
-from ..testing.inference_support import CFG, DEVICE, SIZE, metrics, reject, tokens
+from ..engine import InferenceEngine
+from ..runtime import RecoverableHostError, RequestState, RequestStatus
+from ...testing.dispatcher_trace import ScalarReads
+from ...testing.inference_support import CFG, DEVICE, SIZE, metrics, reject, tokens
 
 
 def request(capacity=8, config=CFG):

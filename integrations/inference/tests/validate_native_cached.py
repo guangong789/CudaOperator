@@ -1,4 +1,4 @@
-"""D2 CUDA Eager acceptance. Run with python -m integrations.inference.validate_native_cached."""
+"""D2 CUDA Eager acceptance. Run with python -m integrations.inference.tests.validate_native_cached."""
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -10,13 +10,13 @@ from unittest.mock import patch
 
 import torch
 
-from .backends import NativeCachedAttention, SDPAAttention
-from .engine import InferenceEngine
-from .model import DecoderModel
-from .runtime import RecoverableHostError, RequestState, RequestStatus
-from ..testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, reject, tokens
-from ..testing.numerical import ATOL, RTOL, SEED
-from ..testing.dispatcher_trace import Trace
+from ..backends import NativeCachedAttention, SDPAAttention
+from ..engine import InferenceEngine
+from ..model import DecoderModel
+from ..runtime import RecoverableHostError, RequestState, RequestStatus
+from ...testing.inference_support import CFG, DEVICE, SIZE, greedy_reference, metrics, reject, tokens
+from ...testing.numerical import ATOL, RTOL, SEED
+from ...testing.dispatcher_trace import Trace
 
 
 def numerical(models, rows):
@@ -194,7 +194,7 @@ def main():
     if not __debug__:
         raise RuntimeError("Run without -O to enable validation")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    root = Path(__file__).resolve().parents[2] / "out/integrations/inference/m073d2" / stamp
+    root = Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d2" / stamp
     root.mkdir(parents=True)
     print(root)
     torch.manual_seed(SEED)

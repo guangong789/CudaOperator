@@ -11,8 +11,8 @@ from time import perf_counter_ns as clock
 import torch
 
 from .ablation import CASES, FACTORS, ROOT_C, SEED, call, setup
-from ..tools.environment import command, snapshot
-from ..testing.inference_support import CFG, tokens
+from ...tools.environment import command, snapshot
+from ...testing.inference_support import CFG, tokens
 
 
 def run(stream, repeat, dest):

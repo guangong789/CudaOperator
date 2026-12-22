@@ -3,8 +3,8 @@ def run():
     from contextlib import ExitStack
     from unittest.mock import patch
     import torch
-    from integrations.inference.ablation import CASES, setup, call
-    from integrations.inference.benchmark_timing import events
+    from integrations.inference.experiments.ablation import CASES, setup, call
+    from integrations.inference.benchmarks.benchmark_timing import events
     from integrations.testing.inference_support import tokens
 
     def report(**kw):

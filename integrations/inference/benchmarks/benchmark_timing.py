@@ -8,10 +8,10 @@ from time import perf_counter_ns as clock, sleep
 
 import torch
 
-from ..tools.environment import command, snapshot
-from ..tools.summaries import summarize
-from ..pytorch.load_extension import ROOT
-from ..testing.numerical import SEED
+from ...tools.environment import command, snapshot
+from ...tools.summaries import summarize
+from ...pytorch.load_extension import ROOT
+from ...testing.numerical import SEED
 
 
 def events(stream, n=2):

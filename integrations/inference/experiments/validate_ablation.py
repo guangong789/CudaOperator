@@ -7,9 +7,9 @@ from unittest.mock import patch
 import torch
 
 from .ablation import CASES, call, setup
-from .runtime import RecoverableHostError, RequestState, RequestStatus
-from ..testing.inference_support import CFG, DEVICE, greedy_reference, metrics, reject, tokens
-from ..testing.dispatcher_trace import Trace, check_dispatch
+from ..runtime import RecoverableHostError, RequestState, RequestStatus
+from ...testing.inference_support import CFG, DEVICE, greedy_reference, metrics, reject, tokens
+from ...testing.dispatcher_trace import Trace, check_dispatch
 
 
 def emit(**row):

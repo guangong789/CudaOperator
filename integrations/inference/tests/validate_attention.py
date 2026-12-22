@@ -1,4 +1,4 @@
-"""Run with python -m integrations.inference.validate_attention --device cpu|cuda."""
+"""Run with python -m integrations.inference.tests.validate_attention --device cpu|cuda."""
 import argparse
 import sys
 from dataclasses import replace
@@ -8,12 +8,12 @@ from unittest import TestCase, TextTestRunner, defaultTestLoader
 import torch
 from torch.utils._python_dispatch import TorchDispatchMode
 
-from .attention import SelfAttention
-from .backends import NativeAttention, ReferenceAttention, SDPAAttention
-from .config import ModelConfig
-from ..testing.numerical import ATOL, RTOL, SEED, cpu64
-from ..testing.attention_reference import reference_parts, reference_output
-from ..testing.tensor_metadata import storage
+from ..attention import SelfAttention
+from ..backends import NativeAttention, ReferenceAttention, SDPAAttention
+from ..config import ModelConfig
+from ...testing.numerical import ATOL, RTOL, SEED, cpu64
+from ...testing.attention_reference import reference_parts, reference_output
+from ...testing.tensor_metadata import storage
 
 
 class LayoutTrace(TorchDispatchMode):

@@ -11,14 +11,14 @@ from unittest.mock import patch
 
 import torch
 
-from ..testing.dispatcher_trace import Trace, check_dispatch
+from ...testing.dispatcher_trace import Trace, check_dispatch
 
-from .backends import NativeCachedAttention, SDPAAttention
-from .engine import InferenceEngine
-from .model import DecoderModel
-from .runtime import RequestState, RequestStatus
-from ..testing.inference_support import CFG, DEVICE, greedy_reference, metrics, tokens
-from ..testing.numerical import ATOL, RTOL, SEED, cpu64
+from ..backends import NativeCachedAttention, SDPAAttention
+from ..engine import InferenceEngine
+from ..model import DecoderModel
+from ..runtime import RequestState, RequestStatus
+from ...testing.inference_support import CFG, DEVICE, greedy_reference, metrics, tokens
+from ...testing.numerical import ATOL, RTOL, SEED, cpu64
 
 MATRIX = ((1, 32), (17, 64), (31, 128), (127, 64), (511, 64), (1024, 32), (1984, 64))
 
@@ -42,7 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=("fixed", "greedy", "failures", "memory", "variable"))
     suite = parser.parse_args().suite
-    root = Path(__file__).resolve().parents[2] / "out/integrations/inference/m073d3"
+    root = Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d3"
     dest = root / (suite + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
     root.mkdir(parents=True, exist_ok=True)
     print(dest)

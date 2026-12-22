@@ -3,10 +3,10 @@ import weakref
 
 import torch
 
-from .backends import NativeCachedAttention
-from .engine import InferenceEngine
-from .model import DecoderModel
-from ..testing.inference_support import CFG, DEVICE, tokens
+from ..backends import NativeCachedAttention
+from ..engine import InferenceEngine
+from ..model import DecoderModel
+from ...testing.inference_support import CFG, DEVICE, tokens
 
 
 def sample(phase):

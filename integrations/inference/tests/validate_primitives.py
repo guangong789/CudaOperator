@@ -1,4 +1,4 @@
-"""Run from the repository root with python -m integrations.inference.validate_primitives."""
+"""Run from the repository root with python -m integrations.inference.tests.validate_primitives."""
 import argparse
 import math
 from dataclasses import FrozenInstanceError, replace
@@ -7,11 +7,11 @@ from unittest import TestCase, TextTestRunner, defaultTestLoader
 import torch
 from torch import nn
 
-from .config import ModelConfig
-from .primitives import RMSNorm, RotaryEmbedding, SwiGLU, TokenIO
+from ..config import ModelConfig
+from ..primitives import RMSNorm, RotaryEmbedding, SwiGLU, TokenIO
 
-from ..testing.numerical import SEED, ATOL, RTOL, cpu64
-from ..testing.attention_reference import rotate_reference
+from ...testing.numerical import SEED, ATOL, RTOL, cpu64
+from ...testing.attention_reference import rotate_reference
 
 
 class PrimitiveTests(TestCase):
