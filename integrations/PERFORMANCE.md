@@ -144,19 +144,20 @@ T_{\mathrm{async}}=\max(g,d)+h.
 把第一个 Kernel 从 $g_0$ 缩短到 $g_1$，保持 $d,h$ 不变，且 $g_0>g_1$。最终节省的时间为
 
 ```math
-\Delta T=\max(g_0,d)-\max(g_1,d)
-=\begin{cases}
-g_0-g_1 & d\leq g_1,\\
-g_0-d & g_1<d<g_0,\\
-0 & d\geq g_0.
-\end{cases}
+\Delta T=\max(g_0,d)-\max(g_1,d).
 ```
 
-中间区间内，第二项的起点由 GPU 完成时刻转为 Host 就绪时刻。局部收益传递比例为
+| Host 准备时间 | 第二个 Kernel 的启动时刻由谁决定 | 节省时间 $\Delta T$ |
+|---|---|---|
+| $d \leq g_1$ | 优化前后都由 GPU 决定 | $g_0-g_1$ |
+| $g_1 \lt d \lt g_0$ | 从 GPU 完成时刻转为 Host 就绪时刻 | $g_0-d$ |
+| $d \geq g_0$ | 优化前后都由 Host 决定 | $0$ |
+
+局部收益传递比例为
 
 ```math
 \eta=\frac{\Delta T}{g_0-g_1}
-=\operatorname{clip}\left(\frac{g_0-d}{g_0-g_1},0,1\right).
+=\min\left(1,\max\left(0,\frac{g_0-d}{g_0-g_1}\right)\right).
 ```
 
 该比例只描述固定 $d,h$ 的理想模型。Split-KV 多一次 Merge 提交，实际 Host 路径也可能改变。
