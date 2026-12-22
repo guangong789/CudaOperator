@@ -1,6 +1,6 @@
 """Separate contract, lifetime and continuous Nsight captures. No formal timing."""
+import argparse
 import json
-import sys
 from contextlib import ExitStack
 from unittest.mock import patch
 
@@ -179,5 +179,8 @@ def timeline(paths):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("validate", "timeline"))
+    mode = parser.parse_args().mode
     with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode(), torch.autocast("cuda", enabled=False):
-        {"validate": validate, "timeline": timeline}[sys.argv[1]](setup())
+        {"validate": validate, "timeline": timeline}[mode](setup())

@@ -1,4 +1,6 @@
 """Verify direct and dispatcher calls, rejection and stream ordering."""
+import argparse
+
 import torch
 
 from ..load_extension import load_extension
@@ -117,4 +119,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

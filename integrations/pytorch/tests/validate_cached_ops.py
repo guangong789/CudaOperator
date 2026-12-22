@@ -1,4 +1,5 @@
 """Eager CUDA dispatcher acceptance. Run with python -m integrations.pytorch.tests.validate_cached_ops."""
+import argparse
 import json
 from datetime import datetime, timezone
 
@@ -262,4 +263,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

@@ -1,4 +1,6 @@
 """Standalone PyTorch 2.6.0 CUDA snapshot alias reproducer."""
+import argparse
+
 import torch
 
 
@@ -18,6 +20,7 @@ def fn(w):
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     if not __debug__:
         raise RuntimeError("Run without -O to enable snapshot assertions")
     print(f"PyTorch {torch.__version__}, CUDA {torch.version.cuda}, GPU {torch.cuda.get_device_name()}")

@@ -1,11 +1,12 @@
 """Uninstrumented M07.4-C request timing. Run diagnostics in separate processes."""
+import argparse
 import json
 import os
 import platform
 import random
-import sys
 from dataclasses import asdict
 from itertools import permutations
+from pathlib import Path
 from time import perf_counter_ns as clock
 
 import torch
@@ -82,9 +83,12 @@ def run(stream, repeat, dest):
 
 
 if __name__ == "__main__":
-    mode = sys.argv[1]
-    assert mode in ("main", "repeat")
-    dest = ROOT_C / mode
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("mode", choices=("main", "repeat"))
+    parser.add_argument("--output", type=Path, default=ROOT_C, help="Parent of the new mode directory")
+    args = parser.parse_args()
+    mode = args.mode
+    dest = args.output / mode
     dest.mkdir(parents=True)
     with torch.cuda.stream(torch.cuda.Stream()), torch.inference_mode(), torch.autocast("cuda", enabled=False):
         run(torch.cuda.current_stream(), mode == "repeat", dest)

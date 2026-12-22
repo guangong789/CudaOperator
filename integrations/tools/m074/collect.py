@@ -25,10 +25,10 @@ def run(stage, dest):
     def module(name, *args):
         return [*py,'-m',INFERENCE+name,*args]
 
-    def structured(label, code):
+    def structured(label, args):
         # Ninja writes to stdout, so keep its messages in the process log.
         target = dest/(label+'.jsonl')
-        execute(label,[*py,'-c',code])
+        execute(label,args)
         with target.open('x') as f:
             for line in (dest/(label+'.log')).read_text().splitlines():
                 if line.startswith(('{','[')) and line[1:2]=='"':
@@ -60,12 +60,10 @@ def run(stage, dest):
         native(dest)
         if stage=='smoke':
             matrix('operators',dest/'dispatcher')
-            code = (f'import runpy,sys,pathlib; import {INFERENCE}benchmarks.benchmark_timing as timing; '
-                    'timing.ROOT=pathlib.Path(sys.argv.pop()); '
-                    f'runpy.run_module("{INFERENCE}benchmarks.benchmark",run_name="__main__")')
-            execute('pilot',[*py,'-c',code,'--prefill','31','--decode','32','--generation','31:3',
-                             '--warmup','1','--samples','6',dest])
-            structured('variants',f'from {TOOLS}collect import smoke; smoke()')
+            execute('pilot',module('benchmarks.benchmark','--prefill','31','--decode','32',
+                                   '--generation','31:3','--warmup','1','--samples','6',
+                                   '--output',dest/'out/integrations/inference/m074a'))
+            structured('variants', [*py,'-c',f'from {TOOLS}collect import smoke; smoke()'])
     elif stage=='collect-b':
         for phase in ('before','after'):
             native(dest/phase)
@@ -85,16 +83,12 @@ def run(stage, dest):
         diagnose('overlap','overlap')
         diagnose('plateau','overlap','--sizes','512','1024','1536')
     else:
-        structured('validate',f'import runpy,sys; sys.argv=["validate_ablation","validate"]; '
-                   f'runpy.run_module("{INFERENCE}experiments.validate_ablation",run_name="__main__")')
+        structured('validate',module('experiments.validate_ablation','validate'))
         profile('trace',module('experiments.validate_ablation','timeline'))
-        structured('prof',f'from {TOOLS}scalar_profile import run; run()')
+        structured('prof', [*py,'-c',f'from {TOOLS}scalar_profile import run; run()'])
         for name in ('main','repeat'):
-            code = (f'import runpy,sys,pathlib; import {INFERENCE}experiments.ablation as a; '
-                    'a.ROOT_C=pathlib.Path(sys.argv.pop()); '
-                    f'runpy.run_module("{INFERENCE}experiments.benchmark_ablation",run_name="__main__")')
-            execute(name,[*py,'-c',code,name,dest])
-        structured('diagnostics',f'from {TOOLS}diagnostics import run; run()')
+            execute(name,module('experiments.benchmark_ablation',name,'--output',dest))
+        structured('diagnostics', [*py,'-c',f'from {TOOLS}diagnostics import run; run()'])
     print(stage,'PASS',dest)
 
 

@@ -3,6 +3,7 @@ import argparse
 import json
 import platform
 import sys
+from pathlib import Path
 from datetime import datetime, timezone
 from time import perf_counter_ns as clock, sleep
 
@@ -25,7 +26,7 @@ def events(stream, n=2):
 def execute(args, run):
     if not __debug__ or args.samples < 2 or args.warmup < 1:
         raise ValueError("Enable assertions, warm up at least once and collect >=2 samples")
-    root = ROOT / "out/integrations/inference/m074a"
+    root = Path(args.output) if args.output else ROOT / "out/integrations/inference/m074a"
     dest = root / (run.__name__ + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ"))
     dest.mkdir(parents=True)
     print(dest, flush=True)
@@ -92,4 +93,5 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--samples", type=int, default=10)
+    parser.add_argument("--output", help="Parent of the timestamped run directory")
     execute(parser.parse_args(), gap)

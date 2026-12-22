@@ -1,4 +1,5 @@
 """M05-D.1. Run after building bm_flash_attention in out/integrations/pytorch/m05d/native."""
+import argparse
 import hashlib
 import json
 import math
@@ -12,6 +13,7 @@ from pathlib import Path
 
 import torch
 
+from ...tools.environment import source_hashes
 from . import benchmark as host
 
 ROOT = host.BUILD / "m05d"
@@ -125,7 +127,7 @@ def device_suite(report, paths, stream):
 
 
 @torch.no_grad()
-def execute(suite):
+def execute(suite, **options):
     if os.environ.get("CUDA_LAUNCH_BLOCKING", "0") != "0":
         raise RuntimeError("Unset CUDA_LAUNCH_BLOCKING for asynchronous timing")
     torch.manual_seed(host.SEED)
@@ -142,8 +144,7 @@ def execute(suite):
                   compiler=host.command("c++", "--version").splitlines()[0], nvcc=host.command("nvcc", "--version"),
                   gpu=torch.cuda.get_device_name(), capability=torch.cuda.get_device_capability(),
                   extension=module.__file__, extension_sha256=sha(module.__file__),
-                  scripts={p.relative_to(Path(__file__).parents[1]).as_posix(): sha(p)
-                           for p in Path(__file__).parents[1].rglob("*.py")},
+                  scripts=source_hashes(),
                   build_ninja=(host.BUILD / "build.ninja").read_text(), stream=stream.cuda_stream,
                   precision="FP32 BHND D64", tf32=torch.backends.cuda.matmul.allow_tf32,
                   autocast=torch.is_autocast_enabled("cuda"), grad=torch.is_grad_enabled(),
@@ -152,7 +153,7 @@ def execute(suite):
                   cases=[], before=host.snapshot())
     try:
         report["precheck"] = host.regression(paths, stream.synchronize)
-        suite(report, paths, stream)
+        suite(report, paths, stream, **options)
         report["postcheck"] = host.regression(paths, stream.synchronize)
         report["after"] = host.snapshot()
     except Exception:
@@ -163,5 +164,6 @@ def execute(suite):
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     with torch.autocast("cuda", enabled=False):
         execute(device_suite)

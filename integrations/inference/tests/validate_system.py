@@ -41,8 +41,10 @@ def main():
         raise RuntimeError("Run without -O")
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("suite", choices=("fixed", "greedy", "failures", "memory", "variable"))
-    suite = parser.parse_args().suite
-    root = Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d3"
+    parser.add_argument("--output", type=Path, help="Directory for timestamped JSON results")
+    args = parser.parse_args()
+    suite = args.suite
+    root = args.output or Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d3"
     dest = root / (suite + "-" + datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ") + ".json")
     root.mkdir(parents=True, exist_ok=True)
     print(dest)
@@ -50,7 +52,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = False
     stream = torch.cuda.Stream(device=DEVICE)
     assert stream != torch.cuda.default_stream()
-    report = dict(suite=suite, command=f"{sys.executable} -B -m {__spec__.name} {suite}",
+    report = dict(suite=suite, command=f"{sys.executable} -B -m {__spec__.name} {suite}", argv=sys.argv,
                   seed=SEED, atol=ATOL, rtol=RTOL, torch=torch.__version__, cuda=torch.version.cuda,
                   gpu=torch.cuda.get_device_name(), sm=torch.cuda.get_device_capability(),
                   python=platform.python_version(), config=asdict(CFG), stream=stream.cuda_stream,

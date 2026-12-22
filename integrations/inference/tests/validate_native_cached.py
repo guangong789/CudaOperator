@@ -1,4 +1,5 @@
 """D2 CUDA Eager acceptance. Run with python -m integrations.inference.tests.validate_native_cached."""
+import argparse
 import json
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
@@ -194,7 +195,9 @@ def main():
     if not __debug__:
         raise RuntimeError("Run without -O to enable validation")
     stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
-    root = Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d2" / stamp
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--output", type=Path, help="Parent of the timestamped run directory")
+    root = (parser.parse_args().output or Path(__file__).resolve().parents[3] / "out/integrations/inference/m073d2") / stamp
     root.mkdir(parents=True)
     print(root)
     torch.manual_seed(SEED)

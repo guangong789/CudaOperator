@@ -1,4 +1,5 @@
 """Run the FP32 Flash Attention V2 forward suite on a single CUDA device."""
+import argparse
 import json
 import sys
 from collections import Counter
@@ -135,4 +136,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     sys.exit(main())

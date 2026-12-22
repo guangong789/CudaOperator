@@ -1,4 +1,5 @@
 """D1.3. Run as a module. Set TORCH_LOGS=aot_graphs,output_code,recompiles for compiler logs."""
+import argparse
 import importlib
 import json
 import traceback
@@ -264,5 +265,6 @@ def main():
         raise SystemExit(str(failed))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

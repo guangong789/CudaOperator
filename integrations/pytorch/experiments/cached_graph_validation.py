@@ -1,4 +1,5 @@
 """Raw eager CUDA Graph capture, changing data at fixed addresses. No compiler."""
+import argparse
 import json
 import traceback
 from datetime import datetime, timezone
@@ -105,5 +106,6 @@ def main():
         raise SystemExit(str(failed))
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()

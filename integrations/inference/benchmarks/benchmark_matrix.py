@@ -1,6 +1,5 @@
 """Full M07.4-B matrix. Run each stage in a fresh process, with a new destination."""
 import argparse
-import hashlib
 import json
 import platform
 import random
@@ -17,7 +16,7 @@ from .benchmark import Case, preflight, sample
 from ...testing.inference_support import CFG, tokens
 from ...testing.model_fixtures import engines
 from ...testing.numerical import SEED
-from ...tools.environment import command, snapshot
+from ...tools.environment import command, snapshot, source_hashes
 from .benchmark_timing import events
 from .diagnose_inference import CAP, dispatcher
 from ..runtime import RequestState
@@ -125,7 +124,7 @@ def main():
     torch.backends.cuda.matmul.allow_tf32 = torch.backends.cudnn.allow_tf32 = False
     stream = torch.cuda.Stream(device=0)
     assert stream != torch.cuda.default_stream()
-    sources = {f.relative_to(Path(__file__).parents[1]).as_posix(): hashlib.sha256(f.read_bytes()).hexdigest() for f in Path(__file__).parents[1].rglob("*.py")}
+    sources = source_hashes()
     report = dict(argv=sys.argv, git=command("git", "rev-parse", "HEAD"), sha256=sources,
                   start=snapshot(), python=platform.python_version(), torch=torch.__version__,
                   cuda=torch.version.cuda, seed=SEED, capacity=CAP, stream=stream.cuda_stream,

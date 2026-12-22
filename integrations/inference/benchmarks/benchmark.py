@@ -214,4 +214,5 @@ if __name__ == "__main__":
     parser.add_argument("--capacity", type=int, default=2048)
     parser.add_argument("--warmup", type=int, default=3)
     parser.add_argument("--samples", type=int, default=12)
+    parser.add_argument("--output", help="Parent of the timestamped run directory")
     execute(parser.parse_args(), pilot)

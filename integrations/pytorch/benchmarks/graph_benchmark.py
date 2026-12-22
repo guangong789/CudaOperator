@@ -140,10 +140,7 @@ def measure_case(row, fn, stream, event, source, other, references):
     row["stage"] = "passed"
 
 
-def graph_suite(report, paths, current):
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--reverse", action="store_true", help="Reverse shape and capture path order")
-    reverse = parser.parse_args().reverse
+def graph_suite(report, paths, current, *, reverse):
     side = torch.cuda.Stream()
     side.wait_stream(current)
     report.update(side_stream=side.cuda_stream, reverse=reverse,
@@ -171,5 +168,8 @@ def graph_suite(report, paths, current):
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--reverse", action="store_true", help="Reverse shape and capture path order")
+    reverse = parser.parse_args().reverse
     with torch.autocast("cuda", enabled=False):
-        dev.execute(graph_suite)
+        dev.execute(graph_suite, reverse=reverse)

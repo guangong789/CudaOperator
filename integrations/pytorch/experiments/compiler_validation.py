@@ -1,4 +1,5 @@
 """M06 fullgraph validation. No eager fallback on backend errors."""
+import argparse
 import importlib
 import json
 import operator
@@ -173,4 +174,5 @@ def main():
 
 
 if __name__ == "__main__":
+    argparse.ArgumentParser(description=__doc__).parse_args()
     main()
